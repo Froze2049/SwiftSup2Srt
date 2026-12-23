@@ -94,7 +94,11 @@ public final class VisionOCREngine: Sendable {
     // MARK: - Core Bilingual OCR Pipeline
 
     private func runPipeline(on image: CGImage, language: OCRLanguage) -> OCRResult {
-        let boxes = performVisionOCR(on: image, languages: language.visionLanguages)
+        let boxes = performVisionOCR(
+            on: image,
+            languages: language.visionLanguages,
+            allowAutoDetect: language.isMixedLanguage
+        )
         guard !boxes.isEmpty else {
             return OCRResult(text: "", confidence: 0)
         }
@@ -112,7 +116,7 @@ public final class VisionOCREngine: Sendable {
             if language.isBilingualZhEn,
                BilingualPostProcessor.shouldVerifyWithEnglishOnly(text: lineText, confidence: lineConf),
                let croppedStrip = cropLineStrip(from: image, normalizedRect: line.unionRect) {
-                let enBoxes = performVisionOCR(on: croppedStrip, languages: ["en-US"])
+                let enBoxes = performVisionOCR(on: croppedStrip, languages: ["en-US"], allowAutoDetect: false)
                 if !enBoxes.isEmpty {
                     let enLines = clusterIntoVisualLines(enBoxes)
                     let enText = enLines.map(\.text).joined(separator: " ")
@@ -164,19 +168,45 @@ public final class VisionOCREngine: Sendable {
         return false
     }
 
-    private func performVisionOCR(on image: CGImage, languages: [String]) -> [TextBox] {
+    private func performVisionOCR(on image: CGImage, languages: [String], allowAutoDetect: Bool) -> [TextBox] {
         let request = VNRecognizeTextRequest()
         request.recognitionLevel = .accurate
         request.usesLanguageCorrection = true
-        request.recognitionLanguages = languages
-        request.automaticallyDetectsLanguage = true
         request.minimumTextHeight = 0.015
+
+        let supportedLanguages: [String]?
+        if #available(macOS 12.0, *) {
+            supportedLanguages = try? request.supportedRecognitionLanguages()
+        } else {
+            supportedLanguages = try? VNRecognizeTextRequest.supportedRecognitionLanguages(
+                for: request.recognitionLevel,
+                revision: request.revision
+            )
+        }
+        if let supported = supportedLanguages, !supported.isEmpty {
+            let supportedSet = Set(supported)
+            let filtered = languages.filter { supportedSet.contains($0) }
+            request.recognitionLanguages = filtered.isEmpty ? ["en-US"] : filtered
+        } else {
+            request.recognitionLanguages = languages
+        }
+
+        if #available(macOS 13.0, *) {
+            request.automaticallyDetectsLanguage = allowAutoDetect
+        }
 
         let handler = VNImageRequestHandler(cgImage: image, options: [:])
         do {
             try handler.perform([request])
         } catch {
-            return []
+            guard !request.usesCPUOnly else { return [] }
+            request.usesCPUOnly = true
+            let cpuHandler = VNImageRequestHandler(cgImage: image, options: [:])
+            do {
+                try cpuHandler.perform([request])
+            } catch {
+                return []
+            }
         }
 
         guard let observations = request.results else { return [] }
@@ -293,7 +323,7 @@ public final class VisionOCREngine: Sendable {
         let srcW = image.width
         let srcH = image.height
         let colorSpace = CGColorSpaceCreateDeviceRGB()
-        let bitmapInfo = CGBitmapInfo(rawValue: CGImageAlphaInfo.last.rawValue)
+        let bitmapInfo = CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue)
         var raw = [UInt8](repeating: 0, count: srcW * srcH * 4)
 
         guard let readCtx = CGContext(
@@ -314,8 +344,8 @@ public final class VisionOCREngine: Sendable {
             let r = Double(raw[i])
             let g = Double(raw[i + 1])
             let b = Double(raw[i + 2])
-            let a = Double(raw[i + 3]) / 255.0
-            let luma = (0.299 * r + 0.587 * g + 0.114 * b) * a
+            // raw 为 premultipliedLast 格式，RGB 已预乘 alpha，直接计算有效前景亮度
+            let luma = 0.299 * r + 0.587 * g + 0.114 * b
             // 字幕本体通常亮度较高，暗色描边/阴影会被抑制成浅灰或白，避免粘连
             let ink = luma > 85 ? UInt8(max(0, min(255, 255.0 - luma))) : 255
             outPixels[i] = ink

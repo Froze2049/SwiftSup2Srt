@@ -102,6 +102,7 @@ public final class PGSParser: Sendable {
         var palettes: [UInt8: [PaletteEntry]] = [:]
         var objects: [UInt16: ODSBuffer] = [:]
         var decodedObjects: [UInt16: (width: Int, height: Int, indices: [UInt8])] = [:]
+        var lastActiveObjects: [CompositionObject] = []
         var currentPCS: PCS?
 
         var pending: PendingFrame?
@@ -146,6 +147,7 @@ public final class PGSParser: Sendable {
                     palettes.removeAll()
                     objects.removeAll()
                     decodedObjects.removeAll()
+                    lastActiveObjects.removeAll()
                 }
 
                 var compObjects: [CompositionObject] = []
@@ -263,10 +265,21 @@ public final class PGSParser: Sendable {
                     pending = nil
                 }
 
-                // 如果当前 Display Set 包含字幕对象，渲染并设为 pending
-                if !pcs.objects.isEmpty, let palette = palettes[pcs.paletteId] {
+                let effectiveObjects: [CompositionObject]
+                if !pcs.objects.isEmpty {
+                    effectiveObjects = pcs.objects
+                    lastActiveObjects = pcs.objects
+                } else if pcs.paletteUpdateFlag == 0x80 && !lastActiveObjects.isEmpty {
+                    effectiveObjects = lastActiveObjects
+                } else {
+                    effectiveObjects = []
+                    lastActiveObjects.removeAll()
+                }
+
+                // 如果当前 Display Set 包含有效字幕对象，渲染并设为 pending
+                if !effectiveObjects.isEmpty, let palette = palettes[pcs.paletteId] {
                     if let rendered = renderComposition(
-                        pcs: pcs,
+                        objects: effectiveObjects,
                         palette: palette,
                         decodedObjects: decodedObjects
                     ) {
@@ -316,7 +329,7 @@ public final class PGSParser: Sendable {
     // MARK: - Composition & Rendering
 
     private func renderComposition(
-        pcs: PCS,
+        objects: [CompositionObject],
         palette: [PaletteEntry],
         decodedObjects: [UInt16: (width: Int, height: Int, indices: [UInt8])]
     ) -> (width: Int, height: Int, rgbaData: Data, pngData: Data, hash: UInt64)? {
@@ -338,7 +351,7 @@ public final class PGSParser: Sendable {
         var maxX = Int.min
         var maxY = Int.min
 
-        for compObj in pcs.objects {
+        for compObj in objects {
             guard let obj = decodedObjects[compObj.objectId], obj.width > 0, obj.height > 0 else {
                 continue
             }
@@ -398,10 +411,28 @@ public final class PGSParser: Sendable {
                     if entry.a >= 24 { visiblePixels += 1 }
 
                     let dstOffset = (dstY * canvasW + dstX) * 4
-                    rgba[dstOffset] = entry.r
-                    rgba[dstOffset + 1] = entry.g
-                    rgba[dstOffset + 2] = entry.b
-                    rgba[dstOffset + 3] = entry.a
+                    let dstA = rgba[dstOffset + 3]
+                    if dstA > 0 && entry.a < 255 {
+                        // 标准 srcOver Alpha 混合（非预乘 RGBA）
+                        let srcAF = Double(entry.a) / 255.0
+                        let dstAF = Double(dstA) / 255.0
+                        let outAF = srcAF + dstAF * (1.0 - srcAF)
+                        if outAF > 0 {
+                            let invOut = 1.0 / outAF
+                            let outR = (Double(entry.r) * srcAF + Double(rgba[dstOffset]) * dstAF * (1.0 - srcAF)) * invOut
+                            let outG = (Double(entry.g) * srcAF + Double(rgba[dstOffset + 1]) * dstAF * (1.0 - srcAF)) * invOut
+                            let outB = (Double(entry.b) * srcAF + Double(rgba[dstOffset + 2]) * dstAF * (1.0 - srcAF)) * invOut
+                            rgba[dstOffset] = clampByte(outR)
+                            rgba[dstOffset + 1] = clampByte(outG)
+                            rgba[dstOffset + 2] = clampByte(outB)
+                            rgba[dstOffset + 3] = clampByte(outAF * 255.0)
+                        }
+                    } else {
+                        rgba[dstOffset] = entry.r
+                        rgba[dstOffset + 1] = entry.g
+                        rgba[dstOffset + 2] = entry.b
+                        rgba[dstOffset + 3] = entry.a
+                    }
                 }
             }
         }

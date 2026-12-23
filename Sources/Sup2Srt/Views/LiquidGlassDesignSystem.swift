@@ -289,92 +289,112 @@ private struct LiquidGlassButtonModifier: ViewModifier {
 }
 
 private struct LiquidConcentricCardModifier: ViewModifier {
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.colorScheme) private var colorScheme
 
     let cornerRadius: CGFloat
 
     func body(content: Content) -> some View {
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-        let baseFill: Color = {
-            if reduceTransparency {
-                return colorScheme == .dark
-                    ? Color(NSColor.controlBackgroundColor)
-                    : Color(NSColor.textBackgroundColor)
-            }
-            return colorScheme == .dark
-                ? Color(NSColor.controlBackgroundColor).opacity(0.92)
-                : Color(NSColor.textBackgroundColor).opacity(0.96)
-        }()
-
-        let borderColor = Color(NSColor.separatorColor).opacity(colorScheme == .dark ? 0.55 : 0.42)
 
         content
-            .background(shape.fill(baseFill))
+            .background(shape.fill(Color(NSColor.controlBackgroundColor)))
             .clipShape(shape)
             .overlay(
-                shape.strokeBorder(borderColor, lineWidth: 0.75)
-                    .allowsHitTesting(false)
+                shape.strokeBorder(
+                    Color(NSColor.separatorColor).opacity(0.65),
+                    lineWidth: 0.5
+                )
+                .allowsHitTesting(false)
+            )
+            .overlay(
+                Group {
+                    if colorScheme == .dark {
+                        shape.strokeBorder(
+                            LinearGradient(
+                                gradient: Gradient(stops: [
+                                    .init(color: Color.white.opacity(0.06), location: 0.0),
+                                    .init(color: Color.clear, location: 0.35)
+                                ]),
+                                startPoint: .top,
+                                endPoint: .bottom
+                            ),
+                            lineWidth: 0.5
+                        )
+                    }
+                }
+                .allowsHitTesting(false)
             )
     }
 }
 
-// MARK: - Ambient Window Backdrop
+// MARK: - Native Window Backdrop
 
-/// 柔和的蓝光宝石蓝氛围底幕：为浮动 Liquid Glass 提供克制的光学折射层次，自适应深浅色与 Reduce Transparency。
+/// 纯净克制的系统原生窗口底色（遵循 macOS 26/27 HIG：不为底幕叠加装饰性彩色光斑）。
 public struct LiquidGlassWindowBackdrop: View {
-    @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-
     public init() {}
 
     public var body: some View {
-        ZStack {
-            Color(NSColor.windowBackgroundColor)
+        Color(NSColor.windowBackgroundColor)
+            .ignoresSafeArea()
+            .allowsHitTesting(false)
+    }
+}
 
-            if !reduceTransparency {
-                GeometryReader { proxy in
-                    let maxDim = max(proxy.size.width, proxy.size.height, 600)
-                    ZStack {
-                        RadialGradient(
-                            gradient: Gradient(colors: [
-                                Color(red: 0.14, green: 0.40, blue: 0.88)
-                                    .opacity(colorScheme == .dark ? 0.14 : 0.085),
-                                Color.clear
-                            ]),
-                            center: .topLeading,
-                            startRadius: 20,
-                            endRadius: maxDim * 0.68
-                        )
+// MARK: - Shared PGS Subtitle Preview Matte Well
 
-                        RadialGradient(
-                            gradient: Gradient(colors: [
-                                Color(red: 0.10, green: 0.56, blue: 0.84)
-                                    .opacity(colorScheme == .dark ? 0.10 : 0.065),
-                                Color.clear
-                            ]),
-                            center: .bottomTrailing,
-                            startRadius: 20,
-                            endRadius: maxDim * 0.62
-                        )
+/// 蓝光 PGS 透明 PNG 图形字幕专用内嵌预览视窗：
+/// 中栏预览与右侧检查器共用同一中性衬底，避免整栏或整张卡片涂黑。
+public struct PGSPreviewMatteWell<Content: View>: View {
+    @Environment(\.colorScheme) private var colorScheme
 
-                        RadialGradient(
-                            gradient: Gradient(colors: [
-                                Color(red: 0.28, green: 0.34, blue: 0.82)
-                                    .opacity(colorScheme == .dark ? 0.08 : 0.045),
-                                Color.clear
-                            ]),
-                            center: UnitPoint(x: 0.78, y: 0.16),
-                            startRadius: 10,
-                            endRadius: maxDim * 0.45
-                        )
-                    }
-                    .frame(width: proxy.size.width, height: proxy.size.height)
-                }
-            }
+    private let darkMatte: Bool
+    private let cornerRadius: CGFloat
+    private let content: Content
+
+    public init(
+        darkMatte: Bool,
+        cornerRadius: CGFloat = 8,
+        @ViewBuilder content: () -> Content
+    ) {
+        self.darkMatte = darkMatte
+        self.cornerRadius = cornerRadius
+        self.content = content()
+    }
+
+    private var matteColor: Color {
+        if darkMatte {
+            return colorScheme == .dark
+                ? Color(red: 0.105, green: 0.112, blue: 0.128)
+                : Color(red: 0.155, green: 0.165, blue: 0.188)
+        } else {
+            return colorScheme == .dark
+                ? Color(red: 0.86, green: 0.87, blue: 0.89)
+                : Color(red: 0.935, green: 0.942, blue: 0.955)
         }
-        .ignoresSafeArea()
-        .allowsHitTesting(false)
+    }
+
+    private var borderColor: Color {
+        if darkMatte {
+            return colorScheme == .dark
+                ? Color.white.opacity(0.08)
+                : Color.black.opacity(0.14)
+        } else {
+            return colorScheme == .dark
+                ? Color.white.opacity(0.12)
+                : Color.black.opacity(0.08)
+        }
+    }
+
+    public var body: some View {
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+
+        content
+            .background(shape.fill(matteColor))
+            .clipShape(shape)
+            .overlay(
+                shape.strokeBorder(borderColor, lineWidth: 0.5)
+                    .allowsHitTesting(false)
+            )
     }
 }
 
@@ -393,29 +413,29 @@ public struct LiquidGlassToastPill: View {
     public var body: some View {
         HStack(spacing: 8) {
             Image(systemName: "checkmark.circle.fill")
-                .font(.system(size: 14, weight: .semibold))
+                .font(.system(size: 13.5, weight: .semibold))
                 .foregroundColor(.green)
 
             Text(message)
-                .font(.system(size: 12.5, weight: .medium))
+                .font(.system(size: 12, weight: .medium))
                 .foregroundColor(.primary)
                 .lineLimit(1)
 
             Button(action: onDismiss) {
                 Image(systemName: "xmark")
-                    .font(.system(size: 10, weight: .semibold))
+                    .font(.system(size: 9.5, weight: .semibold))
                     .foregroundColor(.secondary)
-                    .frame(width: 18, height: 18)
+                    .frame(width: 16, height: 16)
                     .contentShape(Circle())
             }
             .buttonStyle(PlainButtonStyle())
             .help("关闭")
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 8)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6.5)
         .liquidGlassSurface(
             in: Capsule(),
-            tint: Color.green.opacity(0.14),
+            tint: nil,
             interactive: true
         )
     }
@@ -436,22 +456,24 @@ public struct LiquidGlassStatusPill: View {
                 .controlSize(.small)
 
             Text(text)
-                .font(.system(size: 12.5, weight: .medium))
+                .font(.system(size: 12, weight: .medium))
                 .foregroundColor(.primary)
                 .compatMonospacedDigit()
                 .lineLimit(1)
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 7)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6.5)
         .liquidGlassSurface(
             in: Capsule(),
-            tint: Color.accentColor.opacity(0.16)
+            tint: nil
         )
     }
 }
 
-/// 紧凑语义胶囊徽章（用于双语标记、置信度、特性标签等）。
+/// 紧凑语义胶囊徽章（内容层遵循 Apple HIG，不使用 Liquid Glass，仅采用克制淡彩底色）。
 public struct LiquidGlassBadgePill: View {
+    @Environment(\.colorScheme) private var colorScheme
+
     private let title: String
     private let systemImage: String?
     private let tint: Color
@@ -476,10 +498,9 @@ public struct LiquidGlassBadgePill: View {
         }
         .padding(.horizontal, 9)
         .padding(.vertical, 3.5)
-        .liquidGlassSurface(
-            in: Capsule(),
-            tint: tint.opacity(0.14),
-            clear: true
+        .background(
+            Capsule()
+                .fill(tint.opacity(colorScheme == .dark ? 0.18 : 0.10))
         )
     }
 }

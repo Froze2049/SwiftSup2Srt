@@ -4,13 +4,14 @@
 
 ## 核心功能
 
+- **原生界面与 Liquid Glass 适配**：采用 **Apple macOS 26/27 Liquid Glass 设计语言**（原生玻璃工具栏、浮动胶囊控制层、柔和滚动边缘羽化与深浅色自适应），同时向下兼容 **macOS 11.5+** 优雅降级。
 - **蓝光 PGS (`.sup`) 原生解析**：支持多对象合成（双语上下分离对象）、多段 ODS 拼接、裁剪区域、RLE 解码、BT.709/BT.601 调色板转换，以及 Palette Only Display Update 调色板复用与多对象 Alpha 混合。
 - **批量导入与进度估算**：支持 Finder 双击 `.sup` 打开、拖入单个文件或整个文件夹批量导入，实时显示队列状态、已识别帧数与预计剩余时间（ETA），随时可取消。
 - **中英双语深度优化 OCR（本地离线 Apple Vision）**：
   - 深底留白 + 低分辨率 2x 放大预处理，白底黑字高对比度兜底重试。
   - 按视觉行 Y 轴聚类严格保持「中文在上、英文在下」双语换行结构。
   - **英文行独立复核**：在「中英混合」模式下自动检测英文行及夹杂少量误识汉字的英文行，切片触发纯英文 (`en-US`) 二次验证。
-  - 自动清洗汉字间多余空格、修正英文行误识的全角标点 / 撇号空格 / `|` 误识为 `I` 等问题。
+  - 自动清洗汉字间多余空格，内置中文字幕停顿空格保护与像素垂直投影空格还原能力，修正英文行误识的全角标点 / 撇号空格 / `|` 误识为 `I` 等问题。
 - **三栏对照校对与二次识别**：
   - 左侧：支持复选、搜索、筛选（全部 / 待核对 / 双语 / 已勾选）。
   - 中间：原始 PGS 图形字幕流预览（支持深/浅背景切换），与列表双向联动。
@@ -35,7 +36,7 @@ open build/Sup2Srt.app
 
 ## GitHub Actions 自动编译
 
-推送到 `main` 分支或触发 `workflow_dispatch` 时，`.github/workflows/build.yml` 会在 `macos-15` 环境自动运行测试并编译 Universal Binary（Apple Silicon + Intel）打包为 `.zip` 与 `.dmg` 上传至 Artifacts；推送 `v*` 标签时会自动发布 GitHub Release。
+推送到 `main` 分支或触发 `workflow_dispatch` 时，`.github/workflows/build.yml` 会在 `macos-26` 环境自动运行测试并编译 Universal Binary（Apple Silicon + Intel）打包为 `.zip` 与 `.dmg` 上传至 Artifacts；推送 `v*` 标签时会自动发布 GitHub Release。
 
 > 提示：由于 CI 使用 Ad-hoc 签名，首次在其他 Mac 打开下载的 `.dmg`/`.zip` 若遇 Gatekeeper 拦截，可执行以下命令放行：
 >

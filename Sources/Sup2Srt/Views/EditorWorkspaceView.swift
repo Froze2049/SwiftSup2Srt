@@ -269,35 +269,38 @@ public struct EditorWorkspaceView: View {
         .help("Srt 字幕工具箱")
     }
 
-    @ViewBuilder
-    private var exportToolbarMenu: some View {
+    private var exportToolbarMenu: AnyView {
         let canExportCurrent = appState.activeDocument.map { $0.status != .failed && !$0.items.isEmpty } ?? false
         let canBatchExport = appState.documents.count > 1 && appState.documents.contains { !$0.items.isEmpty }
 
         if #available(macOS 12.0, *) {
-            Menu {
-                exportMenuContent(canExportCurrent: canExportCurrent, canBatchExport: canBatchExport)
-            } label: {
-                HStack(spacing: 4) {
-                    Image(systemName: "square.and.arrow.up")
-                    Text("导出")
+            return AnyView(
+                Menu {
+                    exportMenuContent(canExportCurrent: canExportCurrent, canBatchExport: canBatchExport)
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "square.and.arrow.up")
+                        Text("导出")
+                    }
+                } primaryAction: {
+                    if canExportCurrent {
+                        appState.exportCurrentDocument()
+                    }
                 }
-            } primaryAction: {
-                if canExportCurrent {
-                    appState.exportCurrentDocument()
-                }
-            }
-            .help("导出当前 SRT（下拉可切换编码或批量导出）")
+                .help("导出当前 SRT（下拉可切换编码或批量导出）")
+            )
         } else {
-            Menu {
-                exportMenuContent(canExportCurrent: canExportCurrent, canBatchExport: canBatchExport)
-            } label: {
-                HStack(spacing: 4) {
-                    Image(systemName: "square.and.arrow.up")
-                    Text("导出")
+            return AnyView(
+                Menu {
+                    exportMenuContent(canExportCurrent: canExportCurrent, canBatchExport: canBatchExport)
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "square.and.arrow.up")
+                        Text("导出")
+                    }
                 }
-            }
-            .help("导出当前 SRT（下拉可切换编码或批量导出）")
+                .help("导出当前 SRT（下拉可切换编码或批量导出）")
+            )
         }
     }
 
@@ -963,42 +966,48 @@ private struct SubtitleSearchField: View {
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
+        makeBody()
+    }
+
+    private func makeBody() -> AnyView {
         if #available(macOS 12.0, *) {
-            FocusedSubtitleSearchField(text: $text)
+            return AnyView(FocusedSubtitleSearchField(text: $text))
         } else {
-            HStack(spacing: 6) {
-                Image(systemName: "magnifyingglass")
-                    .foregroundColor(.secondary)
-                    .font(.system(size: 12, weight: .medium))
-                TextField("搜索字幕、序号或时间…", text: $text)
-                    .textFieldStyle(PlainTextFieldStyle())
-                    .font(.system(size: 12.5))
-                    .onExitCommand {
-                        if !text.isEmpty {
-                            text = ""
+            return AnyView(
+                HStack(spacing: 6) {
+                    Image(systemName: "magnifyingglass")
+                        .foregroundColor(.secondary)
+                        .font(.system(size: 12, weight: .medium))
+                    TextField("搜索字幕、序号或时间…", text: $text)
+                        .textFieldStyle(PlainTextFieldStyle())
+                        .font(.system(size: 12.5))
+                        .onExitCommand {
+                            if !text.isEmpty {
+                                text = ""
+                            }
                         }
+                    if !text.isEmpty {
+                        Button {
+                            text = ""
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .foregroundColor(.secondary)
+                                .font(.system(size: 12))
+                        }
+                        .buttonStyle(PlainButtonStyle())
+                        .help("清除搜索")
                     }
-                if !text.isEmpty {
-                    Button {
-                        text = ""
-                    } label: {
-                        Image(systemName: "xmark.circle.fill")
-                            .foregroundColor(.secondary)
-                            .font(.system(size: 12))
-                    }
-                    .buttonStyle(PlainButtonStyle())
-                    .help("清除搜索")
                 }
-            }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 5)
-            .background(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(AppSurfaceColors.editorWellBackground(for: colorScheme))
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .strokeBorder(AppSurfaceColors.cardBorder, lineWidth: 1)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 5)
+                .background(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(AppSurfaceColors.editorWellBackground(for: colorScheme))
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .strokeBorder(AppSurfaceColors.cardBorder, lineWidth: 1)
+                )
             )
         }
     }

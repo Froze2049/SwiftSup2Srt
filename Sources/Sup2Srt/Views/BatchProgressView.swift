@@ -1,7 +1,7 @@
 import SwiftUI
 import AppKit
 
-/// 批量识别进度视图（遵循 macOS 26/27 Liquid Glass HIG 两层视觉层级）
+/// 批量识别进度视图（原生 macOS 克制视觉风格）
 public struct BatchProgressView: View {
     @ObservedObject var appState: AppState
 
@@ -46,16 +46,16 @@ public struct BatchProgressView: View {
 
     public var body: some View {
         ZStack {
-            LiquidGlassWindowBackdrop()
+            Color(NSColor.windowBackgroundColor)
 
-            VStack(alignment: .leading, spacing: 18) {
+            VStack(alignment: .leading, spacing: 16) {
                 topStatusBar
 
                 queueCard
 
                 bottomControlBar
             }
-            .frame(maxWidth: 740, maxHeight: .infinity)
+            .frame(maxWidth: 680, maxHeight: .infinity)
             .padding(.horizontal, 28)
             .padding(.vertical, 24)
         }
@@ -65,32 +65,21 @@ public struct BatchProgressView: View {
     // MARK: - Top Status Bar
 
     private var topStatusBar: some View {
-        HStack(alignment: .center, spacing: 16) {
-            HStack(spacing: 12) {
-                ZStack {
-                    Circle()
-                        .fill(Color.accentColor.opacity(0.12))
-                        .frame(width: 38, height: 38)
+        HStack(alignment: .center, spacing: 12) {
+            HStack(alignment: .center, spacing: 10) {
+                ProgressView()
+                    .progressViewStyle(CircularProgressViewStyle())
+                    .controlSize(.small)
 
-                    Image(systemName: "waveform.path.ecg")
-                        .font(.system(size: 16, weight: .semibold))
-                        .foregroundColor(.accentColor)
-                        .opacity(0.32)
-
-                    ProgressView()
-                        .progressViewStyle(CircularProgressViewStyle())
-                        .controlSize(.small)
-                }
-
-                VStack(alignment: .leading, spacing: 3) {
+                VStack(alignment: .leading, spacing: 2) {
                     Text(headerText)
-                        .font(.system(size: 15, weight: .semibold))
+                        .font(.system(size: 14, weight: .semibold))
                         .foregroundColor(.primary)
                         .lineLimit(1)
                         .truncationMode(.middle)
 
                     Text(subtitleText)
-                        .font(.system(size: 12.5))
+                        .font(.system(size: 12))
                         .foregroundColor(.secondary)
                         .lineLimit(1)
                         .truncationMode(.tail)
@@ -99,45 +88,14 @@ public struct BatchProgressView: View {
 
             Spacer(minLength: 12)
 
-            metricsPill
+            Text("\(appState.processedFramesCount) / \(appState.totalFramesCount) 帧 · 剩余 \(etaFormatted)")
+                .font(.system(size: 12))
+                .foregroundColor(.secondary)
+                .compatMonospacedDigit()
         }
     }
 
-    private var metricsPill: some View {
-        HStack(spacing: 12) {
-            HStack(spacing: 5) {
-                Image(systemName: "film")
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundColor(.accentColor)
-                Text("\(appState.processedFramesCount) / \(appState.totalFramesCount)")
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundColor(.primary)
-                    .compatMonospacedDigit()
-            }
-
-            Rectangle()
-                .fill(Color(NSColor.separatorColor).opacity(0.45))
-                .frame(width: 1, height: 14)
-
-            HStack(spacing: 5) {
-                Image(systemName: "clock")
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundColor(.secondary)
-                Text("预计剩余 \(etaFormatted)")
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundColor(.primary)
-                    .compatMonospacedDigit()
-            }
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 8)
-        .liquidGlassSurface(
-            in: Capsule(),
-            tint: Color.accentColor.opacity(0.12)
-        )
-    }
-
-    // MARK: - Content Layer Queue Card
+    // MARK: - Queue Card
 
     private var queueCard: some View {
         VStack(spacing: 0) {
@@ -149,12 +107,12 @@ public struct BatchProgressView: View {
                 Text("状态")
                     .frame(width: 108, alignment: .trailing)
             }
-            .font(.system(size: 11.5, weight: .semibold))
+            .font(.system(size: 11.5, weight: .medium))
             .foregroundColor(.secondary)
-            .padding(.horizontal, 18)
-            .padding(.vertical, 11)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
 
-            hairlineDivider
+            Divider()
 
             ScrollView {
                 LazyVStack(spacing: 0) {
@@ -177,12 +135,12 @@ public struct BatchProgressView: View {
                             statusBadge(for: doc.status)
                                 .frame(width: 108, alignment: .trailing)
                         }
-                        .padding(.horizontal, 18)
+                        .padding(.horizontal, 16)
                         .padding(.vertical, 10)
 
                         if idx < count - 1 {
-                            hairlineDivider
-                                .padding(.leading, 18)
+                            Divider()
+                                .padding(.leading, 16)
                         }
                     }
                 }
@@ -190,45 +148,32 @@ public struct BatchProgressView: View {
             }
             .liquidScrollEdgeSoft(.top)
         }
-        .liquidConcentricCard(cornerRadius: 20)
+        .liquidConcentricCard(cornerRadius: 10)
     }
 
-    private var hairlineDivider: some View {
-        Rectangle()
-            .fill(Color(NSColor.separatorColor).opacity(0.28))
-            .frame(height: 0.75)
-    }
-
-    // MARK: - Bottom Floating Liquid Glass Control Bar
+    // MARK: - Bottom Control Bar
 
     private var bottomControlBar: some View {
-        LiquidGlassContainer(spacing: 12) {
-            HStack(spacing: 12) {
-                HStack(spacing: 12) {
-                    ProgressView(value: progressFraction)
-                        .progressViewStyle(LinearProgressViewStyle())
+        HStack(spacing: 12) {
+            ProgressView(value: progressFraction)
+                .progressViewStyle(LinearProgressViewStyle())
 
-                    Text("\(progressPercent)%")
-                        .font(.system(size: 12.5, weight: .semibold))
-                        .foregroundColor(.primary)
-                        .compatMonospacedDigit()
-                        .frame(minWidth: 38, alignment: .trailing)
-                }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 10)
-                .liquidGlassSurface(in: Capsule())
+            Text("\(progressPercent)%")
+                .font(.system(size: 12, weight: .medium))
+                .foregroundColor(.secondary)
+                .compatMonospacedDigit()
+                .frame(minWidth: 36, alignment: .trailing)
 
-                Button("取消") {
-                    appState.cancelBatchConversion()
-                }
-                .keyboardShortcut(.cancelAction)
-                .controlSize(.large)
-                .liquidGlassButton(prominent: false)
+            Button("取消") {
+                appState.cancelBatchConversion()
             }
+            .keyboardShortcut(.cancelAction)
+            .compatBorderedButton()
+            .controlSize(.regular)
         }
     }
 
-    // MARK: - Semantic Status Capsules (Content Layer)
+    // MARK: - Semantic Status Labels
 
     @ViewBuilder
     private func statusBadge(for status: FileTaskStatus) -> some View {
@@ -243,65 +188,50 @@ public struct BatchProgressView: View {
                     .foregroundColor(.accentColor)
                     .lineLimit(1)
             }
-            .padding(.horizontal, 9)
-            .padding(.vertical, 3.5)
-            .background(Capsule().fill(Color.accentColor.opacity(0.12)))
 
         case .completed:
             HStack(spacing: 4) {
                 Image(systemName: "checkmark.circle.fill")
-                    .font(.system(size: 11, weight: .semibold))
+                    .font(.system(size: 11.5))
                     .foregroundColor(.green)
                 Text(status.rawValue)
-                    .font(.system(size: 11.5, weight: .medium))
+                    .font(.system(size: 11.5))
                     .foregroundColor(.green)
                     .lineLimit(1)
             }
-            .padding(.horizontal, 9)
-            .padding(.vertical, 3.5)
-            .background(Capsule().fill(Color.green.opacity(0.12)))
 
         case .failed:
             HStack(spacing: 4) {
                 Image(systemName: "exclamationmark.triangle.fill")
-                    .font(.system(size: 11, weight: .semibold))
+                    .font(.system(size: 11.5))
                     .foregroundColor(.red)
                 Text(status.rawValue)
-                    .font(.system(size: 11.5, weight: .medium))
+                    .font(.system(size: 11.5))
                     .foregroundColor(.red)
                     .lineLimit(1)
             }
-            .padding(.horizontal, 9)
-            .padding(.vertical, 3.5)
-            .background(Capsule().fill(Color.red.opacity(0.12)))
 
         case .waiting:
             HStack(spacing: 4) {
                 Image(systemName: "clock")
-                    .font(.system(size: 10.5, weight: .medium))
+                    .font(.system(size: 11.5))
                     .foregroundColor(.secondary)
                 Text(status.rawValue)
-                    .font(.system(size: 11.5, weight: .medium))
+                    .font(.system(size: 11.5))
                     .foregroundColor(.secondary)
                     .lineLimit(1)
             }
-            .padding(.horizontal, 9)
-            .padding(.vertical, 3.5)
-            .background(Capsule().fill(Color.secondary.opacity(0.12)))
 
         case .cancelled:
             HStack(spacing: 4) {
                 Image(systemName: "minus.circle")
-                    .font(.system(size: 10.5, weight: .medium))
+                    .font(.system(size: 11.5))
                     .foregroundColor(.secondary)
                 Text(status.rawValue)
-                    .font(.system(size: 11.5, weight: .medium))
+                    .font(.system(size: 11.5))
                     .foregroundColor(.secondary)
                     .lineLimit(1)
             }
-            .padding(.horizontal, 9)
-            .padding(.vertical, 3.5)
-            .background(Capsule().fill(Color.secondary.opacity(0.10)))
         }
     }
 }

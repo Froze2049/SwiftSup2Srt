@@ -26,7 +26,7 @@ public struct EditorWorkspaceView: View {
             } else {
                 HSplitView {
                     leftSubtitleListPane
-                        .frame(minWidth: 280, idealWidth: 340, maxWidth: 460)
+                        .frame(minWidth: 300, idealWidth: 340, maxWidth: 460)
 
                     centerPGSGraphicsPane
                         .frame(minWidth: 320, idealWidth: 460)
@@ -39,18 +39,20 @@ public struct EditorWorkspaceView: View {
 
             // 顶部悬浮反馈胶囊（唯一悬浮于内容之上的 HUD 层，仅在有进度/提示时短暂显示）
             if appState.isReOCRing || appState.bannerMessage != nil {
-                VStack(spacing: 8) {
-                    if appState.isReOCRing {
-                        LiquidGlassStatusPill(text: appState.reOCRProgressText)
-                            .transition(.move(edge: .top).combined(with: .opacity))
-                    }
-                    if let banner = appState.bannerMessage {
-                        LiquidGlassToastPill(message: banner) {
-                            withAnimation(.spring(response: 0.3, dampingFraction: 0.82)) {
-                                appState.bannerMessage = nil
-                            }
+                LiquidGlassContainer(spacing: 8) {
+                    VStack(spacing: 8) {
+                        if appState.isReOCRing {
+                            LiquidGlassStatusPill(text: appState.reOCRProgressText)
+                                .transition(.move(edge: .top).combined(with: .opacity))
                         }
-                        .transition(.move(edge: .top).combined(with: .opacity))
+                        if let banner = appState.bannerMessage {
+                            LiquidGlassToastPill(message: banner) {
+                                withAnimation(.spring(response: 0.3, dampingFraction: 0.82)) {
+                                    appState.bannerMessage = nil
+                                }
+                            }
+                            .transition(.move(edge: .top).combined(with: .opacity))
+                        }
                     }
                 }
                 .padding(.top, 12)
@@ -73,8 +75,15 @@ public struct EditorWorkspaceView: View {
                     returnHomeButton
                 }
 
-                ToolbarItem(placement: .principal) {
-                    documentSwitcherOrSummary
+                if appState.documents.count > 1 {
+                    ToolbarItem(placement: .principal) {
+                        documentSwitcherOrSummary
+                    }
+                } else {
+                    ToolbarItem(placement: .principal) {
+                        documentSwitcherOrSummary
+                    }
+                    .sharedBackgroundVisibility(.hidden)
                 }
 
                 ToolbarItemGroup(placement: .primaryAction) {
@@ -161,6 +170,8 @@ public struct EditorWorkspaceView: View {
                     .compatMonospacedDigit()
                     .foregroundColor(.secondary)
                     .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .layoutPriority(1)
             }
             .frame(maxWidth: 420)
             .padding(.horizontal, 6)
@@ -168,15 +179,25 @@ public struct EditorWorkspaceView: View {
     }
 
     private var reOCRToolbarMenu: some View {
-        Menu {
+        let checked = appState.activeDocument?.checkedCount ?? 0
+
+        return Menu {
             ForEach(OCRLanguage.allCases) { lang in
                 Button("用「\(lang.displayName)」重新识别") {
                     appState.reRecognizeCheckedItems(using: lang)
                 }
             }
         } label: {
-            let checked = appState.activeDocument?.checkedCount ?? 0
-            Label(checked > 0 ? "二次识别 (\(checked))" : "二次识别", systemImage: "arrow.clockwise")
+            if checked > 0 {
+                HStack(spacing: 4) {
+                    Image(systemName: "arrow.clockwise")
+                    Text("\(checked)")
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .compatMonospacedDigit()
+                }
+            } else {
+                Label("二次识别", systemImage: "arrow.clockwise")
+            }
         }
         .disabled(!appState.canMutateDocument)
         .help("对左侧已勾选的字幕条重新执行 OCR")
@@ -229,7 +250,7 @@ public struct EditorWorkspaceView: View {
                 appState.timeShiftMsInput = "0"
                 appState.showTimeShiftSheet = true
             } label: {
-                Label("时间轴整体偏移...", systemImage: "clock.arrow.2.circlepath")
+                Label("时间轴整体偏移…", systemImage: "clock.arrow.2.circlepath")
             }
             .disabled(!appState.canMutateDocument)
 
@@ -245,88 +266,115 @@ public struct EditorWorkspaceView: View {
             Label("Srt字幕工具箱", systemImage: "wrench.and.screwdriver")
         }
         .disabled(!appState.canMutateDocument)
+        .help("Srt 字幕工具箱")
     }
 
+    @ViewBuilder
     private var exportToolbarMenu: some View {
         let canExportCurrent = appState.activeDocument.map { $0.status != .failed && !$0.items.isEmpty } ?? false
         let canBatchExport = appState.documents.count > 1 && appState.documents.contains { !$0.items.isEmpty }
 
-        return Menu {
-            Section(header: Text("当前导出编码：\(appState.exportEncoding.rawValue)")) {
-                ForEach(SRTTextEncoding.allCases) { enc in
-                    Button {
-                        appState.exportEncoding = enc
-                    } label: {
-                        if appState.exportEncoding == enc {
-                            Label(enc.rawValue, systemImage: "checkmark")
-                        } else {
-                            Text(enc.rawValue)
-                        }
+        if #available(macOS 12.0, *) {
+            Menu {
+                exportMenuContent(canExportCurrent: canExportCurrent, canBatchExport: canBatchExport)
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "square.and.arrow.up")
+                    Text("导出")
+                }
+            } primaryAction: {
+                if canExportCurrent {
+                    appState.exportCurrentDocument()
+                }
+            }
+            .help("导出当前 SRT（下拉可切换编码或批量导出）")
+        } else {
+            Menu {
+                exportMenuContent(canExportCurrent: canExportCurrent, canBatchExport: canBatchExport)
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "square.and.arrow.up")
+                    Text("导出")
+                }
+            }
+            .help("导出当前 SRT（下拉可切换编码或批量导出）")
+        }
+    }
+
+    @ViewBuilder
+    private func exportMenuContent(canExportCurrent: Bool, canBatchExport: Bool) -> some View {
+        Section(header: Text("当前导出编码：\(appState.exportEncoding.rawValue)")) {
+            ForEach(SRTTextEncoding.allCases) { enc in
+                Button {
+                    appState.exportEncoding = enc
+                } label: {
+                    if appState.exportEncoding == enc {
+                        Label(enc.rawValue, systemImage: "checkmark")
+                    } else {
+                        Text(enc.rawValue)
                     }
                 }
             }
+        }
 
+        Divider()
+
+        Button {
+            appState.exportCurrentDocument()
+        } label: {
+            Label("导出当前 SRT…", systemImage: "square.and.arrow.up")
+        }
+        .disabled(!canExportCurrent)
+
+        Button {
+            appState.exportEncoding = .utf8
+            appState.exportCurrentDocument(encoding: .utf8)
+        } label: {
+            Text("直接导出当前 SRT (UTF-8)")
+        }
+        .disabled(!canExportCurrent)
+
+        Button {
+            appState.exportEncoding = .utf8BOM
+            appState.exportCurrentDocument(encoding: .utf8BOM)
+        } label: {
+            Text("直接导出当前 SRT (UTF-8 BOM)")
+        }
+        .disabled(!canExportCurrent)
+
+        Button {
+            appState.exportEncoding = .gbk
+            appState.exportCurrentDocument(encoding: .gbk)
+        } label: {
+            Text("直接导出当前 SRT (GBK - Windows)")
+        }
+        .disabled(!canExportCurrent)
+
+        if appState.documents.count > 1 {
             Divider()
 
             Button {
-                appState.exportCurrentDocument()
+                appState.exportAllDocuments()
             } label: {
-                Label("导出当前 SRT...", systemImage: "square.and.arrow.up")
+                Label("批量导出全部 \(appState.documents.count) 个 SRT…", systemImage: "folder.badge.plus")
             }
-            .disabled(!canExportCurrent)
+            .disabled(!canBatchExport)
 
-            Button {
-                appState.exportEncoding = .utf8
-                appState.exportCurrentDocument(encoding: .utf8)
-            } label: {
-                Text("直接导出当前 SRT (UTF-8)")
-            }
-            .disabled(!canExportCurrent)
-
-            Button {
-                appState.exportEncoding = .utf8BOM
-                appState.exportCurrentDocument(encoding: .utf8BOM)
-            } label: {
-                Text("直接导出当前 SRT (UTF-8 BOM)")
-            }
-            .disabled(!canExportCurrent)
-
-            Button {
-                appState.exportEncoding = .gbk
-                appState.exportCurrentDocument(encoding: .gbk)
-            } label: {
-                Text("直接导出当前 SRT (GBK - Windows)")
-            }
-            .disabled(!canExportCurrent)
-
-            if appState.documents.count > 1 {
-                Divider()
-
-                Button {
-                    appState.exportAllDocuments()
-                } label: {
-                    Label("批量导出全部 \(appState.documents.count) 个 SRT...", systemImage: "folder.badge.plus")
+            Menu("直接批量导出全部 SRT") {
+                Button("UTF-8") {
+                    appState.exportEncoding = .utf8
+                    appState.exportAllDocuments(encoding: .utf8)
                 }
-                .disabled(!canBatchExport)
-
-                Menu("直接批量导出全部 SRT") {
-                    Button("UTF-8") {
-                        appState.exportEncoding = .utf8
-                        appState.exportAllDocuments(encoding: .utf8)
-                    }
-                    Button("UTF-8 BOM") {
-                        appState.exportEncoding = .utf8BOM
-                        appState.exportAllDocuments(encoding: .utf8BOM)
-                    }
-                    Button("GBK - Windows") {
-                        appState.exportEncoding = .gbk
-                        appState.exportAllDocuments(encoding: .gbk)
-                    }
+                Button("UTF-8 BOM") {
+                    appState.exportEncoding = .utf8BOM
+                    appState.exportAllDocuments(encoding: .utf8BOM)
                 }
-                .disabled(!canBatchExport)
+                Button("GBK - Windows") {
+                    appState.exportEncoding = .gbk
+                    appState.exportAllDocuments(encoding: .gbk)
+                }
             }
-        } label: {
-            Label("导出 SRT", systemImage: "square.and.arrow.up")
+            .disabled(!canBatchExport)
         }
     }
 
@@ -366,39 +414,12 @@ public struct EditorWorkspaceView: View {
     private var leftSubtitleListPane: some View {
         let visible = appState.filteredItems
         let allChecked = !visible.isEmpty && visible.allSatisfy(\.isChecked)
+        let checkedCount = appState.activeDocument?.checkedCount ?? 0
 
         return VStack(spacing: 0) {
             VStack(spacing: 8) {
-                // 原生比例搜索框
-                HStack(spacing: 6) {
-                    Image(systemName: "magnifyingglass")
-                        .foregroundColor(.secondary)
-                        .font(.system(size: 12, weight: .medium))
-                    TextField("搜索字幕、序号或时间...", text: $appState.searchText)
-                        .textFieldStyle(PlainTextFieldStyle())
-                        .font(.system(size: 12.5))
-                    if !appState.searchText.isEmpty {
-                        Button {
-                            appState.searchText = ""
-                        } label: {
-                            Image(systemName: "xmark.circle.fill")
-                                .foregroundColor(.secondary)
-                                .font(.system(size: 12))
-                        }
-                        .buttonStyle(PlainButtonStyle())
-                        .help("清除搜索")
-                    }
-                }
-                .padding(.horizontal, 8)
-                .padding(.vertical, 5)
-                .background(
-                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        .fill(Color(NSColor.controlBackgroundColor).opacity(colorScheme == .dark ? 0.65 : 0.90))
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        .strokeBorder(Color(NSColor.separatorColor).opacity(0.6), lineWidth: 0.5)
-                )
+                // 焦点感知搜索框（支持 Esc 清空）
+                SubtitleSearchField(text: $appState.searchText)
 
                 // 原生分段筛选器
                 Picker("筛选", selection: $appState.filterMode) {
@@ -425,7 +446,7 @@ public struct EditorWorkspaceView: View {
 
                     Spacer()
 
-                    Text("\(visible.count) 条")
+                    Text(checkedCount > 0 ? "已选 \(checkedCount) / \(visible.count) 条" : "\(visible.count) 条")
                         .font(.system(size: 11))
                         .compatMonospacedDigit()
                         .foregroundColor(.secondary)
@@ -447,9 +468,8 @@ public struct EditorWorkspaceView: View {
                                 .id(item.id)
                         }
                     }
-                    .listStyle(SidebarListStyle())
+                    .listStyle(InsetListStyle())
                 )
-                .liquidScrollEdgeSoft(.top)
                 .onChange(of: appState.selectedItemId) { newId in
                     if let newId {
                         withAnimation(.easeInOut(duration: 0.15)) {
@@ -464,15 +484,21 @@ public struct EditorWorkspaceView: View {
 
     @ViewBuilder
     private var sidebarBackground: some View {
-        if reduceTransparency {
-            Color(NSColor.windowBackgroundColor)
+        if #available(macOS 13.0, *) {
+            if reduceTransparency {
+                Color(NSColor.windowBackgroundColor)
+            } else {
+                VisualEffectMaterialView(material: .sidebar, blendingMode: .behindWindow)
+            }
         } else {
-            VisualEffectMaterialView(material: .sidebar, blendingMode: .behindWindow)
+            EmptyView()
         }
     }
 
     private func subtitleRow(item: SubtitleItem) -> some View {
-        HStack(alignment: .top, spacing: 8) {
+        let isSelected = (item.id == appState.selectedItemId)
+
+        return HStack(alignment: .top, spacing: 8) {
             Toggle("", isOn: Binding(
                 get: { item.isChecked },
                 set: { newValue in
@@ -493,7 +519,7 @@ public struct EditorWorkspaceView: View {
                         .compatMonospacedDigit()
                         .foregroundColor(.secondary)
 
-                    Text(item.timeRangeString)
+                    Text(item.startTimeString)
                         .font(.system(size: 10.5, design: .monospaced))
                         .foregroundColor(.secondary)
                         .lineLimit(1)
@@ -501,18 +527,17 @@ public struct EditorWorkspaceView: View {
                     Spacer(minLength: 4)
 
                     if item.isLowConfidence {
-                        Circle()
-                            .fill(Color.orange)
-                            .frame(width: 6, height: 6)
+                        Image(systemName: "exclamationmark.circle.fill")
+                            .font(.system(size: 11))
+                            .foregroundColor(isSelected ? .white.opacity(0.92) : .orange)
                             .help("识别置信度偏低或为空，建议核对")
                     }
                 }
 
                 Text(item.text.isEmpty ? "（未识别到文字）" : item.text)
                     .font(.system(size: 12.5))
-                    .foregroundColor(item.text.isEmpty ? .secondary : .primary)
+                    .foregroundColor(item.text.isEmpty ? (isSelected ? .white.opacity(0.75) : .secondary) : .primary)
                     .lineLimit(3)
-                    .fixedSize(horizontal: false, vertical: true)
             }
         }
         .padding(.vertical, 3)
@@ -543,8 +568,7 @@ public struct EditorWorkspaceView: View {
                     }
                     .padding(14)
                 }
-                .liquidScrollEdgeSoft(.top)
-                .background(Color(NSColor.underPageBackgroundColor))
+                .background(AppSurfaceColors.canvasBackground(for: colorScheme))
                 .onChange(of: appState.selectedItemId) { newId in
                     if let newId {
                         withAnimation(.easeInOut(duration: 0.18)) {
@@ -575,8 +599,7 @@ public struct EditorWorkspaceView: View {
             .help("切换 PGS 原始图形内嵌预览底色")
         }
         .padding(.horizontal, 14)
-        .padding(.vertical, 7)
-        .frame(minHeight: 36)
+        .frame(height: 36)
         .background(Color(NSColor.windowBackgroundColor))
     }
 
@@ -590,7 +613,11 @@ public struct EditorWorkspaceView: View {
                 let totalCount = appState.documents[docIdx].items.count
 
                 VStack(spacing: 0) {
-                    inspectorMetaAndTimeSection(docIdx: docIdx, itemIdx: itemIdx, item: item)
+                    inspectorHeader(item: item)
+
+                    Divider()
+
+                    inspectorTimeSection(docIdx: docIdx, item: item)
 
                     Divider()
 
@@ -624,64 +651,72 @@ public struct EditorWorkspaceView: View {
         .background(Color(NSColor.windowBackgroundColor))
     }
 
-    private func inspectorMetaAndTimeSection(docIdx: Int, itemIdx: Int, item: SubtitleItem) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 6) {
-                Text("字幕 #\(item.index)")
-                    .font(.system(size: 13, weight: .semibold))
-                    .compatMonospacedDigit()
+    private func inspectorHeader(item: SubtitleItem) -> some View {
+        HStack(spacing: 6) {
+            Text("字幕 #\(item.index)")
+                .font(.system(size: 12.5, weight: .semibold))
+                .compatMonospacedDigit()
 
-                Spacer(minLength: 4)
+            Spacer(minLength: 4)
 
-                Text(item.languageUsed.displayName)
-                    .font(.system(size: 11))
-                    .foregroundColor(.secondary)
-                    .lineLimit(1)
+            Text(item.languageUsed.displayName)
+                .font(.system(size: 11))
+                .foregroundColor(.secondary)
+                .lineLimit(1)
 
-                Text("·")
-                    .font(.system(size: 11))
-                    .foregroundColor(.secondary)
+            Text("·")
+                .font(.system(size: 11))
+                .foregroundColor(.secondary)
 
-                Text(String(format: "置信度 %.0f%%", item.confidence * 100))
+            Text(String(format: "置信度 %.0f%%", item.confidence * 100))
+                .font(.system(size: 11, weight: .medium))
+                .compatMonospacedDigit()
+                .foregroundColor(item.isLowConfidence ? .orange : .secondary)
+                .lineLimit(1)
+        }
+        .padding(.horizontal, 14)
+        .frame(height: 36)
+    }
+
+    private func inspectorTimeSection(docIdx: Int, item: SubtitleItem) -> some View {
+        HStack(spacing: 10) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("开始时间")
                     .font(.system(size: 11, weight: .medium))
-                    .compatMonospacedDigit()
-                    .foregroundColor(item.isLowConfidence ? .orange : .secondary)
-                    .lineLimit(1)
-            }
-
-            HStack(spacing: 10) {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("开始时间")
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundColor(.secondary)
-                    TimestampEditField(
-                        placeholder: "00:00:00,000",
-                        itemId: item.id,
-                        formattedValue: item.startTimeString
-                    ) { parsed in
-                        appState.documents[docIdx].items[itemIdx].startTime = parsed
+                    .foregroundColor(.secondary)
+                TimestampEditField(
+                    placeholder: "00:00:00,000",
+                    itemId: item.id,
+                    formattedValue: item.startTimeString
+                ) { targetId, parsed in
+                    if docIdx < appState.documents.count,
+                       let targetIdx = appState.documents[docIdx].items.firstIndex(where: { $0.id == targetId }) {
+                        appState.documents[docIdx].items[targetIdx].startTime = parsed
                         appState.markActiveDocumentEdited()
                     }
                 }
+            }
 
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("结束时间")
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundColor(.secondary)
-                    TimestampEditField(
-                        placeholder: "00:00:00,000",
-                        itemId: item.id,
-                        formattedValue: item.endTimeString
-                    ) { parsed in
-                        let currentStart = appState.documents[docIdx].items[itemIdx].startTime
-                        appState.documents[docIdx].items[itemIdx].endTime = max(currentStart + 0.04, parsed)
+            VStack(alignment: .leading, spacing: 4) {
+                Text("结束时间")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundColor(.secondary)
+                TimestampEditField(
+                    placeholder: "00:00:00,000",
+                    itemId: item.id,
+                    formattedValue: item.endTimeString
+                ) { targetId, parsed in
+                    if docIdx < appState.documents.count,
+                       let targetIdx = appState.documents[docIdx].items.firstIndex(where: { $0.id == targetId }) {
+                        let currentStart = appState.documents[docIdx].items[targetIdx].startTime
+                        appState.documents[docIdx].items[targetIdx].endTime = max(currentStart + 0.04, parsed)
                         appState.markActiveDocumentEdited()
                     }
                 }
             }
         }
         .padding(.horizontal, 14)
-        .padding(.vertical, 12)
+        .padding(.vertical, 10)
     }
 
     private func inspectorFramePreviewSection(item: SubtitleItem, nsImage: NSImage) -> some View {
@@ -705,7 +740,7 @@ public struct EditorWorkspaceView: View {
             }
         }
         .padding(.horizontal, 14)
-        .padding(.vertical, 12)
+        .padding(.vertical, 10)
     }
 
     private func inspectorTextEditorSection(docIdx: Int, itemIdx: Int, item: SubtitleItem) -> some View {
@@ -716,7 +751,7 @@ public struct EditorWorkspaceView: View {
                     .foregroundColor(.secondary)
                 Spacer()
                 Button("清洗标点") {
-                    let cleaned = BilingualPostProcessor.process(item.text, language: .zhEnMixed)
+                    let cleaned = BilingualPostProcessor.process(item.text, language: item.languageUsed)
                     appState.documents[docIdx].items[itemIdx].text = cleaned
                     appState.markActiveDocumentEdited()
                 }
@@ -741,15 +776,15 @@ public struct EditorWorkspaceView: View {
             .padding(6)
             .background(
                 RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(Color(NSColor.textBackgroundColor))
+                    .fill(AppSurfaceColors.editorWellBackground(for: colorScheme))
             )
             .overlay(
                 RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .strokeBorder(Color(NSColor.separatorColor).opacity(0.7), lineWidth: 0.5)
+                    .strokeBorder(AppSurfaceColors.cardBorder, lineWidth: 1)
             )
         }
         .padding(.horizontal, 14)
-        .padding(.vertical, 12)
+        .padding(.vertical, 10)
     }
 
     private func inspectorActionBar(item: SubtitleItem, itemIdx: Int, totalCount: Int) -> some View {
@@ -762,7 +797,9 @@ public struct EditorWorkspaceView: View {
                         }
                     }
                 }
+                .compatBorderedMenu()
                 .controlSize(.small)
+                .fixedSize()
                 .disabled(appState.isReOCRing)
 
                 Button("合并到上一条") {
@@ -774,16 +811,7 @@ public struct EditorWorkspaceView: View {
 
                 Spacer(minLength: 4)
 
-                Button {
-                    appState.deleteSelectedItem()
-                } label: {
-                    Image(systemName: "trash")
-                        .foregroundColor(appState.isReOCRing ? .secondary : .red)
-                }
-                .compatBorderedButton()
-                .controlSize(.small)
-                .disabled(appState.isReOCRing)
-                .help("删除当前字幕条")
+                destructiveDeleteButton
             }
 
             HStack(spacing: 8) {
@@ -818,6 +846,32 @@ public struct EditorWorkspaceView: View {
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
         .background(Color(NSColor.windowBackgroundColor))
+    }
+
+    @ViewBuilder
+    private var destructiveDeleteButton: some View {
+        if #available(macOS 12.0, *) {
+            Button(role: .destructive) {
+                appState.deleteSelectedItem()
+            } label: {
+                Image(systemName: "trash")
+            }
+            .compatBorderedButton()
+            .controlSize(.small)
+            .disabled(appState.isReOCRing)
+            .help("删除当前字幕条")
+        } else {
+            Button {
+                appState.deleteSelectedItem()
+            } label: {
+                Image(systemName: "trash")
+                    .foregroundColor(appState.isReOCRing ? .secondary : .red)
+            }
+            .compatBorderedButton()
+            .controlSize(.small)
+            .disabled(appState.isReOCRing)
+            .help("删除当前字幕条")
+        }
     }
 
     // MARK: - Time Shift Sheet
@@ -903,16 +957,114 @@ public struct EditorWorkspaceView: View {
     }
 }
 
-/// 时间戳草稿编辑输入框：避免输入过程中即时解析导致光标/文本回弹
+/// 左栏焦点感知搜索框：圆角 8pt、凹陷井底色、焦点描边高亮与 Esc 清空
+private struct SubtitleSearchField: View {
+    @Binding var text: String
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        if #available(macOS 12.0, *) {
+            FocusedSubtitleSearchField(text: $text)
+        } else {
+            HStack(spacing: 6) {
+                Image(systemName: "magnifyingglass")
+                    .foregroundColor(.secondary)
+                    .font(.system(size: 12, weight: .medium))
+                TextField("搜索字幕、序号或时间…", text: $text)
+                    .textFieldStyle(PlainTextFieldStyle())
+                    .font(.system(size: 12.5))
+                    .onExitCommand {
+                        if !text.isEmpty {
+                            text = ""
+                        }
+                    }
+                if !text.isEmpty {
+                    Button {
+                        text = ""
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .foregroundColor(.secondary)
+                            .font(.system(size: 12))
+                    }
+                    .buttonStyle(PlainButtonStyle())
+                    .help("清除搜索")
+                }
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 5)
+            .background(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(AppSurfaceColors.editorWellBackground(for: colorScheme))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .strokeBorder(AppSurfaceColors.cardBorder, lineWidth: 1)
+            )
+        }
+    }
+}
+
+@available(macOS 12.0, *)
+private struct FocusedSubtitleSearchField: View {
+    @Binding var text: String
+    @FocusState private var isFocused: Bool
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "magnifyingglass")
+                .foregroundColor(.secondary)
+                .font(.system(size: 12, weight: .medium))
+            TextField("搜索字幕、序号或时间…", text: $text)
+                .textFieldStyle(PlainTextFieldStyle())
+                .font(.system(size: 12.5))
+                .focused($isFocused)
+                .onExitCommand {
+                    if !text.isEmpty {
+                        text = ""
+                    }
+                }
+            if !text.isEmpty {
+                Button {
+                    text = ""
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .foregroundColor(.secondary)
+                        .font(.system(size: 12))
+                }
+                .buttonStyle(PlainButtonStyle())
+                .help("清除搜索")
+            }
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 5)
+        .background(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(AppSurfaceColors.editorWellBackground(for: colorScheme))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .strokeBorder(
+                    isFocused ? Color.accentColor.opacity(0.75) : AppSurfaceColors.cardBorder,
+                    lineWidth: 1
+                )
+        )
+    }
+}
+
+/// 时间戳草稿编辑输入框：避免输入过程中即时解析导致光标/文本回弹，并防止切行提交竞态
 private final class TimestampDraftModel: ObservableObject {
     @Published var draft: String = ""
+    var loadedItemId: UUID?
+    var loadedFormattedValue: String = ""
+    var isEditing: Bool = false
 }
 
 private struct TimestampEditField: View {
     let placeholder: String
     let itemId: UUID
     let formattedValue: String
-    let onCommitTime: (TimeInterval) -> Void
+    let onCommitTime: (UUID, TimeInterval) -> Void
 
     @StateObject private var model = TimestampDraftModel()
 
@@ -921,42 +1073,60 @@ private struct TimestampEditField: View {
             placeholder,
             text: $model.draft,
             onEditingChanged: { isEditing in
+                model.isEditing = isEditing
                 if !isEditing {
-                    commitDraft()
+                    commitDraft(for: model.loadedItemId ?? itemId, baseline: model.loadedFormattedValue)
                 }
             },
             onCommit: {
-                commitDraft()
+                commitDraft(for: model.loadedItemId ?? itemId, baseline: model.loadedFormattedValue)
+                model.isEditing = false
             }
         )
         .font(.system(size: 12, design: .monospaced))
         .textFieldStyle(RoundedBorderTextFieldStyle())
         .onAppear {
+            model.loadedItemId = itemId
+            model.loadedFormattedValue = formattedValue
             model.draft = formattedValue
+            model.isEditing = false
         }
-        .onChange(of: itemId) { _ in
+        .onChange(of: itemId) { newId in
+            if model.isEditing, let prevId = model.loadedItemId, prevId != newId {
+                commitDraft(for: prevId, baseline: model.loadedFormattedValue)
+                model.isEditing = false
+            }
+            model.loadedItemId = newId
+            model.loadedFormattedValue = formattedValue
             model.draft = formattedValue
         }
         .onChange(of: formattedValue) { newValue in
-            model.draft = newValue
+            if model.loadedItemId == itemId {
+                model.loadedFormattedValue = newValue
+                if !model.isEditing {
+                    model.draft = newValue
+                }
+            }
         }
     }
 
-    private func commitDraft() {
+    private func commitDraft(for targetId: UUID, baseline: String) {
         let trimmed = model.draft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let parsed = SRTTimeFormatter.parse(trimmed) else {
-            model.draft = formattedValue
+            if targetId == itemId {
+                model.draft = formattedValue
+            }
             return
         }
-        if SRTTimeFormatter.format(parsed) != formattedValue {
-            onCommitTime(parsed)
-        } else {
-            model.draft = formattedValue
+        if SRTTimeFormatter.format(parsed) != baseline {
+            onCommitTime(targetId, parsed)
+        } else if targetId == itemId {
+            model.draft = baseline
         }
     }
 }
 
-/// 中栏单张 PGS 字幕图形预览卡片（跟随系统外观 + 仅内嵌衬底随深/浅底切换）
+/// 中栏单张 PGS 字幕图形预览卡片（严格同心圆角 16pt / 8pt / 8pt + 校准深浅色三层对比）
 private struct PGSGraphicCard: View {
     @Environment(\.colorScheme) private var colorScheme
 
@@ -965,7 +1135,7 @@ private struct PGSGraphicCard: View {
     let darkBackground: Bool
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
 
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
@@ -992,9 +1162,11 @@ private struct PGSGraphicCard: View {
                         )
                 }
             }
+            .padding(.horizontal, 4)
+            .padding(.top, 2)
 
             if let nsImage = PGSImageCache.shared.image(for: item.id, pngData: item.pngData) {
-                PGSPreviewMatteWell(darkMatte: darkBackground, cornerRadius: 7) {
+                PGSPreviewMatteWell(darkMatte: darkBackground, cornerRadius: 8) {
                     Image(nsImage: nsImage)
                         .resizable()
                         .aspectRatio(contentMode: .fit)
@@ -1004,10 +1176,10 @@ private struct PGSGraphicCard: View {
                 }
             }
         }
-        .padding(10)
+        .padding(8)
         .background(
             ZStack {
-                shape.fill(Color(NSColor.controlBackgroundColor))
+                shape.fill(AppSurfaceColors.cardBackground(for: colorScheme))
                 if isSelected {
                     shape.fill(Color.accentColor.opacity(colorScheme == .dark ? 0.14 : 0.05))
                 }
@@ -1015,8 +1187,8 @@ private struct PGSGraphicCard: View {
         )
         .overlay(
             shape.strokeBorder(
-                isSelected ? Color.accentColor : Color(NSColor.separatorColor).opacity(0.65),
-                lineWidth: isSelected ? 1.5 : 0.5
+                isSelected ? Color.accentColor : AppSurfaceColors.cardBorder,
+                lineWidth: isSelected ? 1.5 : 1
             )
             .allowsHitTesting(false)
         )

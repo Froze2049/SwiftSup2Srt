@@ -17,6 +17,26 @@ final class Sup2SrtTests: XCTestCase {
         XCTAssertEqual(lines[1], "We don't know what happened, right?")
     }
 
+    func testBilingualPostProcessorPreservesChinesePauseSpaces() {
+        let sample1 = "这才是年度专辑 贱人\nAlbum of the year, bitch!"
+        XCTAssertEqual(
+            BilingualPostProcessor.process(sample1, language: .zhEnMixed),
+            "这才是年度专辑 贱人\nAlbum of the year, bitch!"
+        )
+
+        let sample2 = "快点  快点 快点 快来\nHurry, hurry, hurry. Come on."
+        XCTAssertEqual(
+            BilingualPostProcessor.process(sample2, language: .zhEnMixed),
+            "快点 快点 快点 快来\nHurry, hurry, hurry. Come on."
+        )
+
+        let sample3 = "我也不是 因为那是心灵的翅膀"
+        XCTAssertEqual(
+            BilingualPostProcessor.process(sample3, language: .simplifiedChinese),
+            "我也不是 因为那是心灵的翅膀"
+        )
+    }
+
     func testEnglishPipeMisreadAsI() {
         let cleaned = BilingualPostProcessor.cleanEnglishLine("| think | ' m ready.")
         XCTAssertEqual(cleaned, "I think I'm ready.")

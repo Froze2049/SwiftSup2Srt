@@ -34,6 +34,60 @@ fi
 cp "$BIN_PATH" "$APP_BUNDLE/Contents/MacOS/${APP_NAME}"
 chmod +x "$APP_BUNDLE/Contents/MacOS/${APP_NAME}"
 
+# Embed macOS AppIcon.icns (prefer prebuilt .icns; regenerate from SVG if needed)
+ICON_SVG="$ROOT_DIR/Resources/AppIcon.svg"
+ICON_ICNS="$ROOT_DIR/Resources/AppIcon.icns"
+DEST_ICNS="$APP_BUNDLE/Contents/Resources/AppIcon.icns"
+
+generate_icns_from_svg() {
+  local svg_path="$1"
+  local out_icns="$2"
+  local tmp_dir
+  tmp_dir="$(mktemp -d)"
+  local base_png="$tmp_dir/icon_1024.png"
+
+  if command -v rsvg-convert >/dev/null 2>&1; then
+    rsvg-convert -w 1024 -h 1024 "$svg_path" -o "$base_png" || true
+  elif command -v qlmanage >/dev/null 2>&1; then
+    qlmanage -t -s 1024 -o "$tmp_dir" "$svg_path" >/dev/null 2>&1 || true
+    local ql_out="$tmp_dir/$(basename "$svg_path").png"
+    if [[ -f "$ql_out" ]]; then
+      mv "$ql_out" "$base_png"
+    fi
+  fi
+
+  if [[ ! -f "$base_png" ]]; then
+    rm -rf "$tmp_dir"
+    return 1
+  fi
+
+  local iconset="$tmp_dir/AppIcon.iconset"
+  mkdir -p "$iconset"
+  sips -z 16 16     "$base_png" --out "$iconset/icon_16x16.png" >/dev/null
+  sips -z 32 32     "$base_png" --out "$iconset/icon_16x16@2x.png" >/dev/null
+  sips -z 32 32     "$base_png" --out "$iconset/icon_32x32.png" >/dev/null
+  sips -z 64 64     "$base_png" --out "$iconset/icon_32x32@2x.png" >/dev/null
+  sips -z 128 128   "$base_png" --out "$iconset/icon_128x128.png" >/dev/null
+  sips -z 256 256   "$base_png" --out "$iconset/icon_128x128@2x.png" >/dev/null
+  sips -z 256 256   "$base_png" --out "$iconset/icon_256x256.png" >/dev/null
+  sips -z 512 512   "$base_png" --out "$iconset/icon_256x256@2x.png" >/dev/null
+  sips -z 512 512   "$base_png" --out "$iconset/icon_512x512.png" >/dev/null
+  cp "$base_png" "$iconset/icon_512x512@2x.png"
+
+  iconutil -c icns "$iconset" -o "$out_icns"
+  rm -rf "$tmp_dir"
+}
+
+if [[ -f "$ICON_SVG" && ( ! -f "$ICON_ICNS" || "$ICON_SVG" -nt "$ICON_ICNS" ) ]]; then
+  if ! generate_icns_from_svg "$ICON_SVG" "$DEST_ICNS"; then
+    if [[ -f "$ICON_ICNS" ]]; then
+      cp "$ICON_ICNS" "$DEST_ICNS"
+    fi
+  fi
+elif [[ -f "$ICON_ICNS" ]]; then
+  cp "$ICON_ICNS" "$DEST_ICNS"
+fi
+
 cat > "$APP_BUNDLE/Contents/Info.plist" << PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -43,6 +97,8 @@ cat > "$APP_BUNDLE/Contents/Info.plist" << PLIST
     <string>zh_CN</string>
     <key>CFBundleExecutable</key>
     <string>${APP_NAME}</string>
+    <key>CFBundleIconFile</key>
+    <string>AppIcon</string>
     <key>CFBundleIdentifier</key>
     <string>com.sup2srt.macos</string>
     <key>CFBundleInfoDictionaryVersion</key>

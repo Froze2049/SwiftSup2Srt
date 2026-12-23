@@ -123,7 +123,7 @@ public enum BilingualPostProcessor {
         case .mixed:
             // 句内中英混排（例如：他在 NASA 工作，获得了 3 个 Award）
             var s = collapseMultipleSpaces(line)
-            s = removeSpacesBetweenCJK(s)
+            s = removeUniformSingleCharCJKSpaces(s)
             s = normalizeEnglishApostrophes(s)
             return s.trimmingCharacters(in: .whitespaces)
         case .neutral:
@@ -166,11 +166,12 @@ public enum BilingualPostProcessor {
         return s.trimmingCharacters(in: .whitespaces)
     }
 
-    /// 中文字幕行清洗：消除 OCR 在汉字间误插的空格，保留对话破折号与中英间空格
+    /// 中文字幕行清洗：保留中文字幕常见的词组/停顿空格（如「快点 快点」「这才是年度专辑 贱人」），
+    /// 仅在整行呈均匀单字拆分噪声（如「你 好 ， 世 界 ！」）时收紧汉字间空格，并规范中文标点两侧空格
     public static func cleanChineseLine(_ line: String) -> String {
         var s = collapseMultipleSpaces(line)
-        s = removeSpacesBetweenCJK(s)
-        // 汉字后的半角逗号/问号/感叹号若夹在中文中，整理多余空格
+        s = removeUniformSingleCharCJKSpaces(s)
+        // 整理中文全角标点两侧多余空格
         s = replaceRegex(s, pattern: #"([\p{Han}])\s+([，。？！、；：])"#, with: "$1$2")
         s = replaceRegex(s, pattern: #"([，。？！、；：])\s+([\p{Han}])"#, with: "$1$2")
         return s.trimmingCharacters(in: .whitespaces)
@@ -203,9 +204,26 @@ public enum BilingualPostProcessor {
 
     // MARK: - Helpers
 
-    private static func removeSpacesBetweenCJK(_ text: String) -> String {
+    /// 仅当整行所有连续汉字段均为单字且至少 3 个（典型 OCR 单字拆散噪声，如 "你 好 ， 世 界 ！"）时，
+    /// 才移除汉字间空格；对正常含多字词组的字幕停顿空格（如 "快点 快点 快点 快来"）完整保留。
+    private static func removeUniformSingleCharCJKSpaces(_ text: String) -> String {
+        guard let runRegex = try? NSRegularExpression(pattern: #"[\p{Han}]+"#, options: []) else {
+            return text
+        }
+        let fullRange = NSRange(text.startIndex..<text.endIndex, in: text)
+        let matches = runRegex.matches(in: text, options: [], range: fullRange)
+        guard matches.count >= 3 else {
+            return text
+        }
+        let allSingleChar = matches.allSatisfy { match in
+            guard let swiftRange = Range(match.range, in: text) else { return false }
+            return text[swiftRange].count == 1
+        }
+        guard allSingleChar else {
+            return text
+        }
+
         var result = text
-        // 连续两次应用以处理 "你 好 世 界" 这种相邻单字间隔
         for _ in 0..<2 {
             result = replaceRegex(result, pattern: #"([\p{Han}])\s+([\p{Han}])"#, with: "$1$2")
         }
@@ -214,7 +232,7 @@ public enum BilingualPostProcessor {
 
     private static func collapseExtraSpacesInCJK(_ text: String) -> String {
         var s = collapseMultipleSpaces(text)
-        s = removeSpacesBetweenCJK(s)
+        s = removeUniformSingleCharCJKSpaces(s)
         return s.trimmingCharacters(in: .whitespaces)
     }
 

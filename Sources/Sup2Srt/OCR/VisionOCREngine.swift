@@ -31,18 +31,29 @@ public final class VisionOCREngine: Sendable {
         var text: String {
             let sorted = boxes.sorted { $0.boundingBox.minX < $1.boundingBox.minX }
             var combined = ""
-            for (idx, box) in sorted.enumerated() {
+            var prevBox: TextBox?
+            for box in sorted {
                 let piece = box.text.trimmingCharacters(in: .whitespaces)
                 guard !piece.isEmpty else { continue }
-                if idx > 0 && !combined.isEmpty {
+                if let prev = prevBox, !combined.isEmpty {
                     let prevLast = combined.unicodeScalars.last
                     let currFirst = piece.unicodeScalars.first
                     let bothCJK = (prevLast.map(BilingualScriptHelper.isCJK) ?? false)
                         && (currFirst.map(BilingualScriptHelper.isCJK) ?? false)
-                    combined += bothCJK ? piece : " \(piece)"
+                    if bothCJK {
+                        // 两个相邻中文识别框之间若存在明显水平空白间距，保留字幕停顿空格
+                        let gap = box.boundingBox.minX - prev.boundingBox.maxX
+                        let prevCharW = prev.boundingBox.width / CGFloat(max(1, prev.text.count))
+                        let currCharW = box.boundingBox.width / CGFloat(max(1, piece.count))
+                        let refCharW = max(0.001, min(prevCharW, currCharW))
+                        combined += (gap >= refCharW * 0.28) ? " \(piece)" : piece
+                    } else {
+                        combined += " \(piece)"
+                    }
                 } else {
                     combined += piece
                 }
+                prevBox = box
             }
             return combined
         }
@@ -76,12 +87,12 @@ public final class VisionOCREngine: Sendable {
             return OCRResult(text: "", confidence: 0)
         }
 
-        let primary = runPipeline(on: darkPrepared, language: language)
+        let primary = runPipeline(on: darkPrepared, language: language, darkBackground: true)
 
         // 如果主通道识别为空或置信度极低（例如极暗字色/特殊浅色描边），启用通道 2（白底高对比度）兜底
         if primary.text.isEmpty || primary.confidence < 0.42 {
             if let lightPrepared = prepareImageForOCR(cgImage, invertedWhiteBackground: true) {
-                let fallback = runPipeline(on: lightPrepared, language: language)
+                let fallback = runPipeline(on: lightPrepared, language: language, darkBackground: false)
                 if !fallback.text.isEmpty && (primary.text.isEmpty || fallback.confidence > primary.confidence + 0.08) {
                     return fallback
                 }
@@ -93,11 +104,12 @@ public final class VisionOCREngine: Sendable {
 
     // MARK: - Core Bilingual OCR Pipeline
 
-    private func runPipeline(on image: CGImage, language: OCRLanguage) -> OCRResult {
+    private func runPipeline(on image: CGImage, language: OCRLanguage, darkBackground: Bool) -> OCRResult {
         let boxes = performVisionOCR(
             on: image,
             languages: language.visionLanguages,
-            allowAutoDetect: language.isMixedLanguage
+            allowAutoDetect: language.isMixedLanguage,
+            darkBackground: darkBackground
         )
         guard !boxes.isEmpty else {
             return OCRResult(text: "", confidence: 0)
@@ -116,7 +128,12 @@ public final class VisionOCREngine: Sendable {
             if language.isBilingualZhEn,
                BilingualPostProcessor.shouldVerifyWithEnglishOnly(text: lineText, confidence: lineConf),
                let croppedStrip = cropLineStrip(from: image, normalizedRect: line.unionRect) {
-                let enBoxes = performVisionOCR(on: croppedStrip, languages: ["en-US"], allowAutoDetect: false)
+                let enBoxes = performVisionOCR(
+                    on: croppedStrip,
+                    languages: ["en-US"],
+                    allowAutoDetect: false,
+                    darkBackground: darkBackground
+                )
                 if !enBoxes.isEmpty {
                     let enLines = clusterIntoVisualLines(enBoxes)
                     let enText = enLines.map(\.text).joined(separator: " ")
@@ -168,7 +185,12 @@ public final class VisionOCREngine: Sendable {
         return false
     }
 
-    private func performVisionOCR(on image: CGImage, languages: [String], allowAutoDetect: Bool) -> [TextBox] {
+    private func performVisionOCR(
+        on image: CGImage,
+        languages: [String],
+        allowAutoDetect: Bool,
+        darkBackground: Bool
+    ) -> [TextBox] {
         let request = VNRecognizeTextRequest()
         request.recognitionLevel = .accurate
         request.usesLanguageCorrection = true
@@ -212,18 +234,223 @@ public final class VisionOCREngine: Sendable {
         guard let observations = request.results else { return [] }
         var boxes: [TextBox] = []
         boxes.reserveCapacity(observations.count)
+        var cachedPixels: [UInt8]? = nil
 
         for obs in observations {
             guard let candidate = obs.topCandidates(1).first else { continue }
-            let text = candidate.string.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !text.isEmpty else { continue }
+            var text = candidate.string
+            if containsMultipleCJK(text) {
+                if cachedPixels == nil {
+                    cachedPixels = extractPremultipliedRGBA(from: image)
+                }
+                if let pixels = cachedPixels {
+                    text = restoreMissingCJKSpaces(
+                        candidate: candidate,
+                        observationBox: obs.boundingBox,
+                        rgba: pixels,
+                        imageWidth: image.width,
+                        imageHeight: image.height,
+                        darkBackground: darkBackground
+                    )
+                }
+            }
+            let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { continue }
             boxes.append(TextBox(
-                text: text,
+                text: trimmed,
                 confidence: candidate.confidence,
                 boundingBox: obs.boundingBox
             ))
         }
         return boxes
+    }
+
+    private func containsMultipleCJK(_ text: String) -> Bool {
+        var count = 0
+        for scalar in text.unicodeScalars {
+            if BilingualScriptHelper.isCJK(scalar) {
+                count += 1
+                if count >= 2 { return true }
+            }
+        }
+        return false
+    }
+
+    private func extractPremultipliedRGBA(from image: CGImage) -> [UInt8]? {
+        let w = image.width
+        let h = image.height
+        guard w > 0, h > 0 else { return nil }
+        var rgba = [UInt8](repeating: 0, count: w * h * 4)
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        guard let ctx = CGContext(
+            data: &rgba,
+            width: w,
+            height: h,
+            bitsPerComponent: 8,
+            bytesPerRow: w * 4,
+            space: colorSpace,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else {
+            return nil
+        }
+        ctx.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
+        return rgba
+    }
+
+    /// 针对 Apple Vision 中文模型有时吞掉字幕词组间停顿空格的问题（例如「这才是年度专辑 贱人」被合并为无空格），
+    /// 结合逐字符 boundingBox 与行内前景像素垂直投影，还原真实存在的视觉空格。
+    private func restoreMissingCJKSpaces(
+        candidate: VNRecognizedText,
+        observationBox: CGRect,
+        rgba: [UInt8],
+        imageWidth: Int,
+        imageHeight: Int,
+        darkBackground: Bool
+    ) -> String {
+        let raw = candidate.string
+        guard raw.count >= 2 else { return raw }
+
+        let x0 = max(0, Int(floor(observationBox.minX * CGFloat(imageWidth))))
+        let x1 = min(imageWidth, Int(ceil(observationBox.maxX * CGFloat(imageWidth))))
+        let yTop = max(0, Int(floor((1.0 - observationBox.maxY) * CGFloat(imageHeight))))
+        let yBot = min(imageHeight, Int(ceil((1.0 - observationBox.minY) * CGFloat(imageHeight))))
+        let boxW = x1 - x0
+        let boxH = yBot - yTop
+        guard boxW >= 8, boxH >= 8 else { return raw }
+
+        // 估算该行文字的前景亮度极值，自动抑制暗色描边/投影干扰
+        var peakLuma = 0.0
+        var minLuma = 255.0
+        for y in yTop..<yBot {
+            let rowBase = y * imageWidth
+            for x in x0..<x1 {
+                let off = (rowBase + x) * 4
+                let luma = 0.299 * Double(rgba[off]) + 0.587 * Double(rgba[off + 1]) + 0.114 * Double(rgba[off + 2])
+                if luma > peakLuma { peakLuma = luma }
+                if luma < minLuma { minLuma = luma }
+            }
+        }
+
+        let inkThreshold: Double = darkBackground
+            ? max(110.0, peakLuma * 0.45)
+            : min(160.0, minLuma + (255.0 - minLuma) * 0.55)
+        let minInkPixelsPerCol = max(1, boxH / 24)
+
+        var colHasInk = [Bool](repeating: false, count: boxW)
+        for x in x0..<x1 {
+            var count = 0
+            for y in yTop..<yBot {
+                let off = (y * imageWidth + x) * 4
+                let luma = 0.299 * Double(rgba[off]) + 0.587 * Double(rgba[off + 1]) + 0.114 * Double(rgba[off + 2])
+                let isInk = darkBackground ? (luma >= inkThreshold) : (luma <= inkThreshold)
+                if isInk {
+                    count += 1
+                    if count >= minInkPixelsPerCol {
+                        colHasInk[x - x0] = true
+                        break
+                    }
+                }
+            }
+        }
+
+        // 获取逐字符像素 X 范围
+        struct CharSpan {
+            let char: Character
+            let minX: Int
+            let maxX: Int
+            var midX: Int { (minX + maxX) / 2 }
+            var width: Int { max(0, maxX - minX) }
+        }
+
+        var spans: [CharSpan] = []
+        spans.reserveCapacity(raw.count)
+        var idx = raw.startIndex
+        while idx < raw.endIndex {
+            let nextIdx = raw.index(after: idx)
+            let ch = raw[idx]
+            if let rectObs = try? candidate.boundingBox(for: idx..<nextIdx) {
+                let cx0 = max(x0, Int(floor(rectObs.boundingBox.minX * CGFloat(imageWidth))))
+                let cx1 = min(x1, Int(ceil(rectObs.boundingBox.maxX * CGFloat(imageWidth))))
+                spans.append(CharSpan(char: ch, minX: cx0, maxX: cx1))
+            } else {
+                return raw
+            }
+            idx = nextIdx
+        }
+        guard spans.count == raw.count else { return raw }
+
+        let cjkWidths = spans
+            .filter { $0.char.unicodeScalars.contains(where: BilingualScriptHelper.isCJK) && $0.width > 0 }
+            .map(\.width)
+            .sorted()
+        let refCharW = cjkWidths.isEmpty ? boxH : cjkWidths[cjkWidths.count / 2]
+        guard refCharW > 0 else { return raw }
+
+        func isPunctuation(_ ch: Character) -> Bool {
+            ch.unicodeScalars.allSatisfy { CharacterSet.punctuationCharacters.contains($0) }
+        }
+
+        func hasCJK(_ ch: Character) -> Bool {
+            ch.unicodeScalars.contains(where: BilingualScriptHelper.isCJK)
+        }
+
+        // 计算每对相邻候选字符中心之间最宽的连续无前景空白列宽度
+        var pairEmptyRuns: [Int: Int] = [:]
+        var cjkGapSamples: [Int] = []
+
+        for i in 0..<(spans.count - 1) {
+            let c1 = spans[i]
+            let c2 = spans[i + 1]
+            if c1.char.isWhitespace || c2.char.isWhitespace { continue }
+            if isPunctuation(c1.char) || isPunctuation(c2.char) { continue }
+            guard hasCJK(c1.char) || hasCJK(c2.char) else { continue }
+
+            let searchStart = max(x0, c1.midX)
+            let searchEnd = min(x1, c2.midX)
+            var maxRun = 0
+            var curRun = 0
+            if searchStart < searchEnd {
+                for x in searchStart..<searchEnd {
+                    if !colHasInk[x - x0] {
+                        curRun += 1
+                        if curRun > maxRun { maxRun = curRun }
+                    } else {
+                        curRun = 0
+                    }
+                }
+            }
+            pairEmptyRuns[i] = maxRun
+            if hasCJK(c1.char) && hasCJK(c2.char) {
+                cjkGapSamples.append(maxRun)
+            }
+        }
+
+        let sortedGaps = cjkGapSamples.sorted()
+        let medianGap = sortedGaps.isEmpty ? 0 : sortedGaps[sortedGaps.count / 2]
+        let minGap = sortedGaps.first ?? 0
+
+        var rebuilt = ""
+        rebuilt.reserveCapacity(raw.count + 4)
+        for i in 0..<spans.count {
+            rebuilt.append(spans[i].char)
+            if let emptyPx = pairEmptyRuns[i] {
+                let ratio = Double(emptyPx) / Double(refCharW)
+                let shouldInsertSpace: Bool
+                if ratio >= 0.40 {
+                    shouldInsertSpace = true
+                } else if sortedGaps.count >= 3 && ratio >= 0.28 {
+                    shouldInsertSpace = Double(emptyPx) >= max(Double(medianGap) * 2.0, Double(medianGap) + 5.0)
+                } else if sortedGaps.count == 2 && ratio >= 0.28 {
+                    shouldInsertSpace = Double(emptyPx) >= max(Double(minGap) * 2.2, Double(minGap) + 8.0)
+                } else {
+                    shouldInsertSpace = false
+                }
+                if shouldInsertSpace {
+                    rebuilt.append(" ")
+                }
+            }
+        }
+        return rebuilt
     }
 
     /// 按垂直重叠度将识别框聚类为视觉行（从上到下排序，行内从左到右排序）

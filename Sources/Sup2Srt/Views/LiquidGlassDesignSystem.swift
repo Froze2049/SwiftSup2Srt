@@ -1,6 +1,48 @@
 import SwiftUI
 import AppKit
 
+// MARK: - Calibrated Semantic Surface Colors
+
+/// 跨 macOS 11.5–27 校准的统一语义表面令牌：
+/// 规避 macOS 26/27 (Tahoe) DarkAqua 下 `underPageBackgroundColor` 亮于 `controlBackgroundColor`
+/// 以及 `windowBackgroundColor == controlBackgroundColor == textBackgroundColor` 的系统色倒挂。
+public enum AppSurfaceColors {
+    /// 主画布/页面沉降底色（暗色 `#191919` 明确低于卡片 `#272727`）。
+    public static func canvasBackground(for colorScheme: ColorScheme) -> Color {
+        colorScheme == .dark
+            ? Color(white: 0.098)
+            : Color(NSColor.underPageBackgroundColor)
+    }
+
+    /// 卡片与悬浮降透明表面填充色（暗色 `#272727` 明确抬升于画布与窗口底色）。
+    public static func cardBackground(for colorScheme: ColorScheme) -> Color {
+        colorScheme == .dark
+            ? Color(white: 0.155)
+            : Color(NSColor.controlBackgroundColor)
+    }
+
+    /// 编辑器凹陷输入井底色（暗色 `#1B1B1B` 区隔于 `#1E1E1E` 检查器底色）。
+    public static func editorWellBackground(for colorScheme: ColorScheme) -> Color {
+        colorScheme == .dark
+            ? Color(white: 0.105)
+            : Color(NSColor.textBackgroundColor)
+    }
+
+    /// 拖放区域背景色（在 `#FFFFFF / #1E1E1E` 窗口底上清晰可见）。
+    public static func dropZoneBackground(for colorScheme: ColorScheme, targeted: Bool) -> Color {
+        if targeted {
+            return Color.accentColor.opacity(colorScheme == .dark ? 0.12 : 0.07)
+        } else {
+            return Color.primary.opacity(colorScheme == .dark ? 0.045 : 0.03)
+        }
+    }
+
+    /// 未经二次削弱的完整原生分隔色（用于 `lineWidth: 1` 边框）。
+    public static var cardBorder: Color {
+        Color(NSColor.separatorColor)
+    }
+}
+
 // MARK: - Native AppKit Visual Effect Material (macOS 11.0+)
 
 /// 原生 `NSVisualEffectView` 封装，用于 macOS 11–15 降级及侧边栏窗口 vibrancy。
@@ -79,11 +121,6 @@ public extension View {
                 clear: clear
             )
         )
-    }
-
-    /// 统一 Liquid Glass 按钮样式：macOS 26+ 原生 `.glass` / `.glassProminent`，老系统平滑降级。
-    func liquidGlassButton(prominent: Bool = false, tint: Color? = nil) -> some View {
-        modifier(LiquidGlassButtonModifier(prominent: prominent, tint: tint))
     }
 
     /// macOS 26+ 启用柔和滚动边缘玻璃过渡效果，老系统原样返回。
@@ -184,18 +221,20 @@ private struct LiquidGlassSurfaceModifier<S: Shape>: ViewModifier {
     private func reducedTransparencySurface(content: Content) -> some View {
         content
             .background(
-                shape.fill(
-                    colorScheme == .dark
-                        ? Color(NSColor.controlBackgroundColor)
-                        : Color(NSColor.windowBackgroundColor)
-                )
+                shape.fill(AppSurfaceColors.cardBackground(for: colorScheme))
             )
             .overlay(fallbackTintLayer)
             .overlay(
                 shape.stroke(
-                    Color(NSColor.separatorColor).opacity(colorScheme == .dark ? 0.65 : 0.50),
-                    lineWidth: 0.75
+                    Color(NSColor.separatorColor),
+                    lineWidth: 1
                 )
+            )
+            .shadow(
+                color: Color.black.opacity(colorScheme == .dark ? 0.35 : 0.12),
+                radius: 8,
+                x: 0,
+                y: 3
             )
     }
 
@@ -233,61 +272,6 @@ private struct LiquidGlassSurfaceModifier<S: Shape>: ViewModifier {
     }
 }
 
-private struct LiquidGlassButtonModifier: ViewModifier {
-    let prominent: Bool
-    let tint: Color?
-
-    @ViewBuilder
-    func body(content: Content) -> some View {
-        #if compiler(>=6.2)
-        if #available(macOS 26.0, *) {
-            if let tint = tint {
-                if prominent {
-                    content.buttonStyle(.glassProminent).tint(tint)
-                } else {
-                    content.buttonStyle(.glass).tint(tint)
-                }
-            } else {
-                if prominent {
-                    content.buttonStyle(.glassProminent)
-                } else {
-                    content.buttonStyle(.glass)
-                }
-            }
-        } else {
-            legacyButton(content: content)
-        }
-        #else
-        legacyButton(content: content)
-        #endif
-    }
-
-    @ViewBuilder
-    private func legacyButton(content: Content) -> some View {
-        if #available(macOS 12.0, *) {
-            if let tint = tint {
-                if prominent {
-                    content.buttonStyle(.borderedProminent).tint(tint)
-                } else {
-                    content.buttonStyle(.bordered).tint(tint)
-                }
-            } else {
-                if prominent {
-                    content.buttonStyle(.borderedProminent)
-                } else {
-                    content.buttonStyle(.bordered)
-                }
-            }
-        } else {
-            if prominent {
-                content.compatProminentButton()
-            } else {
-                content.compatBorderedButton()
-            }
-        }
-    }
-}
-
 private struct LiquidConcentricCardModifier: ViewModifier {
     @Environment(\.colorScheme) private var colorScheme
 
@@ -297,12 +281,12 @@ private struct LiquidConcentricCardModifier: ViewModifier {
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
 
         content
-            .background(shape.fill(Color(NSColor.controlBackgroundColor)))
+            .background(shape.fill(AppSurfaceColors.cardBackground(for: colorScheme)))
             .clipShape(shape)
             .overlay(
                 shape.strokeBorder(
-                    Color(NSColor.separatorColor).opacity(0.65),
-                    lineWidth: 0.5
+                    AppSurfaceColors.cardBorder,
+                    lineWidth: 1
                 )
                 .allowsHitTesting(false)
             )
@@ -324,19 +308,6 @@ private struct LiquidConcentricCardModifier: ViewModifier {
                 }
                 .allowsHitTesting(false)
             )
-    }
-}
-
-// MARK: - Native Window Backdrop
-
-/// 纯净克制的系统原生窗口底色（遵循 macOS 26/27 HIG：不为底幕叠加装饰性彩色光斑）。
-public struct LiquidGlassWindowBackdrop: View {
-    public init() {}
-
-    public var body: some View {
-        Color(NSColor.windowBackgroundColor)
-            .ignoresSafeArea()
-            .allowsHitTesting(false)
     }
 }
 
@@ -364,7 +335,7 @@ public struct PGSPreviewMatteWell<Content: View>: View {
     private var matteColor: Color {
         if darkMatte {
             return colorScheme == .dark
-                ? Color(red: 0.105, green: 0.112, blue: 0.128)
+                ? Color(red: 0.067, green: 0.075, blue: 0.090)
                 : Color(red: 0.155, green: 0.165, blue: 0.188)
         } else {
             return colorScheme == .dark
@@ -380,8 +351,8 @@ public struct PGSPreviewMatteWell<Content: View>: View {
                 : Color.black.opacity(0.14)
         } else {
             return colorScheme == .dark
-                ? Color.white.opacity(0.12)
-                : Color.black.opacity(0.08)
+                ? Color.white.opacity(0.14)
+                : Color.black.opacity(0.09)
         }
     }
 
@@ -392,7 +363,7 @@ public struct PGSPreviewMatteWell<Content: View>: View {
             .background(shape.fill(matteColor))
             .clipShape(shape)
             .overlay(
-                shape.strokeBorder(borderColor, lineWidth: 0.5)
+                shape.strokeBorder(borderColor, lineWidth: 0.75)
                     .allowsHitTesting(false)
             )
     }
@@ -436,7 +407,7 @@ public struct LiquidGlassToastPill: View {
         .liquidGlassSurface(
             in: Capsule(),
             tint: nil,
-            interactive: true
+            interactive: false
         )
     }
 }
@@ -466,41 +437,6 @@ public struct LiquidGlassStatusPill: View {
         .liquidGlassSurface(
             in: Capsule(),
             tint: nil
-        )
-    }
-}
-
-/// 紧凑语义胶囊徽章（内容层遵循 Apple HIG，不使用 Liquid Glass，仅采用克制淡彩底色）。
-public struct LiquidGlassBadgePill: View {
-    @Environment(\.colorScheme) private var colorScheme
-
-    private let title: String
-    private let systemImage: String?
-    private let tint: Color
-
-    public init(_ title: String, systemImage: String? = nil, tint: Color = .accentColor) {
-        self.title = title
-        self.systemImage = systemImage
-        self.tint = tint
-    }
-
-    public var body: some View {
-        HStack(spacing: 4) {
-            if let systemImage = systemImage {
-                Image(systemName: systemImage)
-                    .font(.system(size: 10.5, weight: .semibold))
-                    .foregroundColor(tint)
-            }
-            Text(title)
-                .font(.system(size: 11, weight: .medium))
-                .foregroundColor(.primary)
-                .lineLimit(1)
-        }
-        .padding(.horizontal, 9)
-        .padding(.vertical, 3.5)
-        .background(
-            Capsule()
-                .fill(tint.opacity(colorScheme == .dark ? 0.18 : 0.10))
         )
     }
 }

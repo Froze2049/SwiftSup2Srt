@@ -5,7 +5,7 @@ let package = Package(
     name: "Sup2Srt",
     defaultLocalization: "zh-Hans",
     platforms: [
-        .macOS(.v13)
+        .macOS(.v11)
     ],
     products: [
         .executable(name: "Sup2Srt", targets: ["Sup2Srt"])

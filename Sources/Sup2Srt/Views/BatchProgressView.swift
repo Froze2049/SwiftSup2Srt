@@ -1,4 +1,5 @@
 import SwiftUI
+import AppKit
 
 /// 批量识别进度视图（1:1 复刻 Sup2Srt 队列与剩余时间显示）
 public struct BatchProgressView: View {
@@ -50,7 +51,7 @@ public struct BatchProgressView: View {
                 .foregroundColor(.secondary)
                 .padding(.horizontal, 12)
                 .padding(.vertical, 8)
-                .background(Color(nsColor: .controlBackgroundColor))
+                .background(Color(NSColor.controlBackgroundColor))
 
                 Divider()
 
@@ -59,7 +60,7 @@ public struct BatchProgressView: View {
                         ForEach(Array(appState.documents.enumerated()), id: \.element.id) { idx, doc in
                             HStack {
                                 Text("\(idx + 1)")
-                                    .monospacedDigit()
+                                    .compatMonospacedDigit()
                                     .frame(width: 56, alignment: .leading)
                                 Text(doc.fileName)
                                     .lineLimit(1)
@@ -71,13 +72,13 @@ public struct BatchProgressView: View {
                             .font(.system(size: 13))
                             .padding(.horizontal, 12)
                             .padding(.vertical, 8)
-                            .background(idx % 2 == 1 ? Color(nsColor: .alternatingContentBackgroundColors[1]) : Color.clear)
+                            .background(idx % 2 == 1 ? Color(NSColor.alternatingContentBackgroundColors[1]) : Color.clear)
                             Divider()
                         }
                     }
                 }
             }
-            .background(Color(nsColor: .textBackgroundColor))
+            .background(Color(NSColor.textBackgroundColor))
             .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: 8, style: .continuous)
@@ -87,13 +88,13 @@ public struct BatchProgressView: View {
             // 底部总进度条与 ETA
             VStack(alignment: .leading, spacing: 8) {
                 ProgressView(value: progressFraction)
-                    .progressViewStyle(.linear)
+                    .progressViewStyle(LinearProgressViewStyle())
 
                 HStack {
                     if appState.totalFramesCount > 0 {
                         Text("识别字幕 \(appState.processedFramesCount)/\(appState.totalFramesCount) (预计剩余时间 \(etaFormatted))")
                             .font(.system(size: 12.5))
-                            .monospacedDigit()
+                            .compatMonospacedDigit()
                             .foregroundColor(.secondary)
                     } else {
                         Text(appState.currentStatusText)
@@ -115,7 +116,7 @@ public struct BatchProgressView: View {
         }
         .padding(24)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Color(nsColor: .windowBackgroundColor))
+        .background(Color(NSColor.windowBackgroundColor))
     }
 
     @ViewBuilder

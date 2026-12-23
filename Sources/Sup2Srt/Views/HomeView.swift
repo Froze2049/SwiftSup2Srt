@@ -1,5 +1,5 @@
 import SwiftUI
-import UniformTypeIdentifiers
+import AppKit
 
 /// 主页：1:1 复刻 Sup2Srt v1.0 拖拽导入与语言选择界面
 public struct HomeView: View {
@@ -11,7 +11,7 @@ public struct HomeView: View {
 
             // 虚线拖拽区域
             VStack(spacing: 18) {
-                Text("将 sup 文件拖入或点击下方按钮选择（可多选批量转换）")
+                Text("将 .sup 文件或文件夹拖入，或点击下方按钮选择（支持多选批量转换）")
                     .font(.system(size: 14))
                     .foregroundColor(.secondary)
 
@@ -23,7 +23,7 @@ public struct HomeView: View {
                         .padding(.horizontal, 14)
                         .padding(.vertical, 5)
                 }
-                .buttonStyle(.borderedProminent)
+                .compatProminentButton()
                 .controlSize(.large)
 
                 HStack(spacing: 8) {
@@ -57,7 +57,7 @@ public struct HomeView: View {
             .padding(28)
             .background(
                 RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .fill(appState.isDropTargeted ? Color.accentColor.opacity(0.08) : Color(nsColor: .controlBackgroundColor).opacity(0.55))
+                    .fill(appState.isDropTargeted ? Color.accentColor.opacity(0.08) : Color(NSColor.controlBackgroundColor).opacity(0.55))
             )
             .overlay(
                 RoundedRectangle(cornerRadius: 12, style: .continuous)
@@ -67,7 +67,9 @@ public struct HomeView: View {
                     )
             )
             .onDrop(of: [.fileURL], isTargeted: $appState.isDropTargeted) { providers in
-                handleDrop(providers: providers)
+                DropURLHelper.loadFileURLs(from: providers) { urls in
+                    appState.handleDroppedURLs(urls)
+                }
             }
 
             HStack(spacing: 16) {
@@ -82,33 +84,6 @@ public struct HomeView: View {
         }
         .padding(32)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Color(nsColor: .windowBackgroundColor))
-    }
-
-    private func handleDrop(providers: [NSItemProvider]) -> Bool {
-        var urls: [URL] = []
-        let group = DispatchGroup()
-
-        for provider in providers {
-            if provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
-                group.enter()
-                provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
-                    defer { group.leave() }
-                    if let data = item as? Data,
-                       let url = URL(dataRepresentation: data, relativeTo: nil) {
-                        urls.append(url)
-                    } else if let url = item as? URL {
-                        urls.append(url)
-                    }
-                }
-            }
-        }
-
-        group.notify(queue: .main) {
-            if !urls.isEmpty {
-                appState.handleDroppedURLs(urls)
-            }
-        }
-        return true
+        .background(Color(NSColor.windowBackgroundColor))
     }
 }

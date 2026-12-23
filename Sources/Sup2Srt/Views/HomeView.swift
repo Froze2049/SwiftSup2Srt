@@ -4,6 +4,7 @@ import AppKit
 /// 主页：克制的苹果原生 macOS 拖放导入与语言选择界面
 public struct HomeView: View {
     @ObservedObject var appState: AppState
+    @Environment(\.colorScheme) private var colorScheme
 
     public var body: some View {
         ZStack {
@@ -37,7 +38,7 @@ public struct HomeView: View {
                 .interpolation(.high)
                 .antialiased(true)
                 .scaledToFit()
-                .frame(width: 76, height: 76)
+                .frame(width: 88, height: 88)
 
             Text("Sup2Srt")
                 .font(.system(size: 22, weight: .semibold))
@@ -48,7 +49,7 @@ public struct HomeView: View {
     // MARK: - 拖放区
 
     private var dropZone: some View {
-        let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
 
         return VStack(spacing: 14) {
             Image(systemName: appState.isDropTargeted ? "arrow.down.doc.fill" : "arrow.down.doc")
@@ -59,7 +60,7 @@ public struct HomeView: View {
                 .font(.system(size: 13.5, weight: .medium))
                 .foregroundColor(.primary)
 
-            Button("打开文件...") {
+            Button("打开文件…") {
                 appState.openFilePicker()
             }
             .compatProminentButton()
@@ -70,7 +71,7 @@ public struct HomeView: View {
         .frame(maxWidth: .infinity)
         .background(
             shape
-                .fill(Color(NSColor.controlBackgroundColor).opacity(appState.isDropTargeted ? 0.95 : 0.65))
+                .fill(AppSurfaceColors.dropZoneBackground(for: colorScheme, targeted: appState.isDropTargeted))
                 .overlay(
                     shape
                         .fill(Color.accentColor.opacity(appState.isDropTargeted ? 0.06 : 0))
@@ -79,7 +80,7 @@ public struct HomeView: View {
         .overlay(
             shape
                 .strokeBorder(
-                    appState.isDropTargeted ? Color.accentColor : Color(NSColor.separatorColor),
+                    appState.isDropTargeted ? Color.accentColor : Color(NSColor.tertiaryLabelColor),
                     style: StrokeStyle(lineWidth: appState.isDropTargeted ? 1.5 : 1, dash: [6, 5])
                 )
                 .allowsHitTesting(false)

@@ -37,6 +37,21 @@ final class Sup2SrtTests: XCTestCase {
         )
     }
 
+    func testBilingualPostProcessorPreservesDialogueDashSpaces() {
+        let samples = [
+            "- 我们要什么 - 药",
+            "- 去他的 - 他就是个混蛋",
+            "- 嗨 是接彼得的吗 - 对"
+        ]
+        for sample in samples {
+            XCTAssertEqual(BilingualPostProcessor.process(sample, language: .zhEnMixed), sample)
+            XCTAssertEqual(BilingualPostProcessor.process(sample, language: .simplifiedChinese), sample)
+        }
+
+        let bilingual = "- 我们要什么 - 药\n- What do we want? - Drugs!"
+        XCTAssertEqual(BilingualPostProcessor.process(bilingual, language: .zhEnMixed), bilingual)
+    }
+
     func testEnglishPipeMisreadAsI() {
         let cleaned = BilingualPostProcessor.cleanEnglishLine("| think | ' m ready.")
         XCTAssertEqual(cleaned, "I think I'm ready.")
@@ -278,7 +293,78 @@ final class Sup2SrtTests: XCTestCase {
         XCTAssertLessThanOrEqual(result.confidence, 1)
     }
 
+    func testVisionOCRRekeepsDialogueDashSpaces() throws {
+        let cgImage = try XCTUnwrap(renderTestBilingualCGImage(
+            topLine: "- 我们要什么 - 药",
+            bottomLine: "- What do we want? - Drugs!",
+            width: 960,
+            height: 200
+        ))
+        let ocr = VisionOCREngine().recognize(cgImage: cgImage, language: .zhEnMixed)
+        if ProcessInfo.processInfo.environment["CI"] == "true" && ocr.text.isEmpty {
+            throw XCTSkip("Vision neural OCR unavailable in headless CI VM.")
+        }
+        XCTAssertFalse(ocr.text.isEmpty, "Vision OCR 应能识别合成的对白破折号双语字幕")
+
+        let normalized = ocr.text
+            .replacingOccurrences(of: "–", with: "-")
+            .replacingOccurrences(of: "—", with: "-")
+            .replacingOccurrences(of: "－", with: "-")
+            .replacingOccurrences(of: "−", with: "-")
+        XCTAssertTrue(
+            normalized.contains("- 我们要什么 - 药"),
+            "中文对白应保留破折号前后空格，实际输出：\(ocr.text)"
+        )
+        XCTAssertTrue(
+            normalized.contains("- What do we want? - Drugs"),
+            "英文对白应保留破折号前后空格，实际输出：\(ocr.text)"
+        )
+    }
+
     // MARK: - Synthetic PGS Helpers
+
+    private func renderTestBilingualCGImage(
+        topLine: String,
+        bottomLine: String,
+        width w: Int,
+        height h: Int
+    ) -> CGImage? {
+        let cs = CGColorSpaceCreateDeviceRGB()
+        var rgba = [UInt8](repeating: 0, count: w * h * 4)
+
+        guard let ctx = CGContext(
+            data: &rgba,
+            width: w,
+            height: h,
+            bitsPerComponent: 8,
+            bytesPerRow: w * 4,
+            space: cs,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else {
+            return nil
+        }
+
+        ctx.setFillColor(red: 0, green: 0, blue: 0, alpha: 0)
+        ctx.fill(CGRect(x: 0, y: 0, width: w, height: h))
+
+        let drawLine: (String, CGFloat, String) -> Void = { text, y, fontName in
+            let font = CTFontCreateWithName(fontName as CFString, 42, nil)
+            let attrs: [NSAttributedString.Key: Any] = [
+                NSAttributedString.Key(kCTFontAttributeName as String): font,
+                NSAttributedString.Key(kCTForegroundColorAttributeName as String): CGColor(red: 1, green: 1, blue: 1, alpha: 1)
+            ]
+            let attrStr = NSAttributedString(string: text, attributes: attrs)
+            let line = CTLineCreateWithAttributedString(attrStr)
+            let bounds = CTLineGetBoundsWithOptions(line, [])
+            ctx.textPosition = CGPoint(x: (CGFloat(w) - bounds.width) / 2.0, y: y)
+            CTLineDraw(line, ctx)
+        }
+
+        // CoreGraphics 坐标系原点在左下角：中文在上，英文在下
+        drawLine(topLine, CGFloat(h) * 0.58, "PingFangSC-Semibold")
+        drawLine(bottomLine, CGFloat(h) * 0.18, "Helvetica-Bold")
+        return ctx.makeImage()
+    }
 
     private func renderTestBilingualIndices(topLine: String, bottomLine: String) -> (Int, Int, [UInt8]) {
         let w = 640

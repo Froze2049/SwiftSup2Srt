@@ -24,6 +24,15 @@ public extension View {
     }
 
     @ViewBuilder
+    func compatBorderedMenu() -> some View {
+        if #available(macOS 13.0, *) {
+            self.menuStyle(.button).buttonStyle(.bordered)
+        } else {
+            self.menuStyle(BorderedButtonMenuStyle())
+        }
+    }
+
+    @ViewBuilder
     func compatLinkButton() -> some View {
         if #available(macOS 12.0, *) {
             self.buttonStyle(.link)
@@ -64,6 +73,23 @@ private struct CompatProminentButtonStyle: ButtonStyle {
 // MARK: - Drag & Drop URL Helper
 
 public enum DropURLHelper {
+    private final class LockedURLList: @unchecked Sendable {
+        private let lock = NSLock()
+        private var urls: [URL] = []
+
+        func append(_ url: URL) {
+            lock.lock()
+            urls.append(url)
+            lock.unlock()
+        }
+
+        func snapshot() -> [URL] {
+            lock.lock()
+            defer { lock.unlock() }
+            return urls
+        }
+    }
+
     @discardableResult
     public static func loadFileURLs(
         from providers: [NSItemProvider],
@@ -73,8 +99,7 @@ public enum DropURLHelper {
         let fileProviders = providers.filter { $0.hasItemConformingToTypeIdentifier(typeIdentifier) }
         guard !fileProviders.isEmpty else { return false }
 
-        let lock = NSLock()
-        var urls: [URL] = []
+        let collected = LockedURLList()
         let group = DispatchGroup()
 
         for provider in fileProviders {
@@ -93,14 +118,13 @@ public enum DropURLHelper {
                 }
 
                 if let url = resolvedURL {
-                    lock.lock()
-                    urls.append(url)
-                    lock.unlock()
+                    collected.append(url)
                 }
             }
         }
 
         group.notify(queue: .main) {
+            let urls = collected.snapshot()
             if !urls.isEmpty {
                 completion(urls)
             }

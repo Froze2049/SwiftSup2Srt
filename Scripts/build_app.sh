@@ -12,10 +12,27 @@ BUILD_NUM="${BUILD_NUMBER:-1}"
 BUILD_DIR="$ROOT_DIR/build"
 APP_BUNDLE="$BUILD_DIR/${APP_NAME}.app"
 UNIVERSAL=false
-
-if [[ "${1:-}" == "--universal" ]]; then
-  UNIVERSAL=true
+if [[ "${REGENERATE_ICON:-0}" == "1" || "${REGENERATE_ICON:-false}" == "true" ]]; then
+  REGENERATE_ICON=true
+else
+  REGENERATE_ICON=false
 fi
+
+for arg in "$@"; do
+  case "$arg" in
+    --universal)
+      UNIVERSAL=true
+      ;;
+    --regenerate-icon)
+      REGENERATE_ICON=true
+      ;;
+    *)
+      echo "Unknown option: $arg" >&2
+      echo "Usage: $0 [--universal] [--regenerate-icon]" >&2
+      exit 2
+      ;;
+  esac
+done
 
 cd "$ROOT_DIR"
 rm -rf "$APP_BUNDLE"
@@ -72,17 +89,29 @@ guard let svgText = try? String(contentsOf: svgURL, encoding: .utf8) else {
 }
 
 final class SVGRenderer: NSObject, WKNavigationDelegate {
+    let window: NSWindow
     let webView: WKWebView
     let outURL: URL
     var didFinish = false
 
     init(outURL: URL) {
         self.outURL = outURL
+        let frame = NSRect(x: 0, y: 0, width: 1024, height: 1024)
         let config = WKWebViewConfiguration()
-        self.webView = WKWebView(frame: NSRect(x: 0, y: 0, width: 1024, height: 1024), configuration: config)
+        self.webView = WKWebView(frame: frame, configuration: config)
+        self.window = NSWindow(
+            contentRect: NSRect(x: -4096, y: -4096, width: 1024, height: 1024),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
         super.init()
         self.webView.navigationDelegate = self
         self.webView.setValue(false, forKey: "drawsBackground")
+        self.window.isOpaque = false
+        self.window.backgroundColor = .clear
+        self.window.contentView = self.webView
+        self.window.orderBack(nil)
     }
 
     func render(svg: String) {
@@ -182,6 +211,62 @@ SWIFT
   # Normalize to exact 1024x1024 (Retina takeSnapshot may output 2048x2048) while preserving alpha
   sips -z 1024 1024 "$base_png" --out "$base_png" >/dev/null
 
+  # Validate rendered icon dimensions and alpha channel (transparent corners, opaque center)
+  local validator_swift="$tmp_dir/validate_icon.swift"
+  cat > "$validator_swift" << 'SWIFT'
+import AppKit
+import Foundation
+
+guard CommandLine.arguments.count == 2 else {
+    fputs("Usage: validate_icon <icon.png>\n", stderr)
+    exit(2)
+}
+
+let url = URL(fileURLWithPath: CommandLine.arguments[1])
+guard let data = try? Data(contentsOf: url),
+      let rep = NSBitmapImageRep(data: data) else {
+    fputs("Error: Failed to load icon PNG for validation: \(url.path)\n", stderr)
+    exit(1)
+}
+
+guard rep.pixelsWide == 1024 && rep.pixelsHigh == 1024 else {
+    fputs("Error: Expected 1024x1024 icon PNG, got \(rep.pixelsWide)x\(rep.pixelsHigh)\n", stderr)
+    exit(1)
+}
+
+func alphaByte(x: Int, y: Int) -> Int? {
+    guard let color = rep.colorAt(x: x, y: y) else { return nil }
+    return Int((color.alphaComponent * 255.0).rounded())
+}
+
+let corners = [(5, 5), (1018, 5), (5, 1018), (1018, 1018)]
+for (x, y) in corners {
+    guard let alpha = alphaByte(x: x, y: y) else {
+        fputs("Error: Failed to read pixel alpha at corner (\(x),\(y))\n", stderr)
+        exit(1)
+    }
+    guard alpha == 0 else {
+        fputs("Error: Expected transparent corner alpha == 0 at (\(x),\(y)), got \(alpha)\n", stderr)
+        exit(1)
+    }
+}
+
+guard let centerAlpha = alphaByte(x: 512, y: 512) else {
+    fputs("Error: Failed to read pixel alpha at center (512,512)\n", stderr)
+    exit(1)
+}
+guard centerAlpha >= 240 else {
+    fputs("Error: Expected opaque center alpha >= 240 at (512,512), got \(centerAlpha)\n", stderr)
+    exit(1)
+}
+SWIFT
+
+  if ! swift "$validator_swift" "$base_png"; then
+    echo "Error: Generated icon failed pixel validation: $base_png" >&2
+    rm -rf "$tmp_dir"
+    return 1
+  fi
+
   local iconset="$tmp_dir/AppIcon.iconset"
   mkdir -p "$iconset"
   sips -z 16 16     "$base_png" --out "$iconset/icon_16x16.png" >/dev/null
@@ -199,14 +284,25 @@ SWIFT
   rm -rf "$tmp_dir"
 }
 
-if [[ -f "$ICON_SVG" && ( ! -f "$ICON_ICNS" || "$ICON_SVG" -nt "$ICON_ICNS" ) ]]; then
-  if ! generate_icns_from_svg "$ICON_SVG" "$DEST_ICNS"; then
-    if [[ -f "$ICON_ICNS" ]]; then
-      cp "$ICON_ICNS" "$DEST_ICNS"
+if [[ "$REGENERATE_ICON" != "true" && -f "$ICON_ICNS" ]]; then
+  cp "$ICON_ICNS" "$DEST_ICNS"
+elif [[ -f "$ICON_SVG" ]]; then
+  if generate_icns_from_svg "$ICON_SVG" "$DEST_ICNS"; then
+    if [[ "$REGENERATE_ICON" == "true" ]]; then
+      cp "$DEST_ICNS" "$ICON_ICNS"
     fi
+  elif [[ -f "$ICON_ICNS" ]]; then
+    echo "Warning: Icon regeneration failed; falling back to existing $ICON_ICNS" >&2
+    cp "$ICON_ICNS" "$DEST_ICNS"
+  else
+    echo "Error: Failed to generate AppIcon.icns from $ICON_SVG and no fallback $ICON_ICNS exists" >&2
+    exit 1
   fi
 elif [[ -f "$ICON_ICNS" ]]; then
   cp "$ICON_ICNS" "$DEST_ICNS"
+else
+  echo "Error: Neither $ICON_ICNS nor $ICON_SVG exists" >&2
+  exit 1
 fi
 
 cat > "$APP_BUNDLE/Contents/Info.plist" << PLIST

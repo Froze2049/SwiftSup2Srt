@@ -239,7 +239,7 @@ public final class VisionOCREngine: Sendable {
         for obs in observations {
             guard let candidate = obs.topCandidates(1).first else { continue }
             var text = candidate.string
-            if containsMultipleCJK(text) {
+            if shouldAttemptCJKSpaceRestore(text) {
                 if cachedPixels == nil {
                     cachedPixels = extractPremultipliedRGBA(from: image)
                 }
@@ -265,15 +265,9 @@ public final class VisionOCREngine: Sendable {
         return boxes
     }
 
-    private func containsMultipleCJK(_ text: String) -> Bool {
-        var count = 0
-        for scalar in text.unicodeScalars {
-            if BilingualScriptHelper.isCJK(scalar) {
-                count += 1
-                if count >= 2 { return true }
-            }
-        }
-        return false
+    private func shouldAttemptCJKSpaceRestore(_ text: String) -> Bool {
+        guard text.count >= 2 else { return false }
+        return text.unicodeScalars.contains(where: BilingualScriptHelper.isCJK)
     }
 
     private func extractPremultipliedRGBA(from image: CGImage) -> [UInt8]? {
@@ -332,8 +326,8 @@ public final class VisionOCREngine: Sendable {
         }
 
         let inkThreshold: Double = darkBackground
-            ? max(110.0, peakLuma * 0.45)
-            : min(160.0, minLuma + (255.0 - minLuma) * 0.55)
+            ? max(48.0, minLuma + (peakLuma - minLuma) * 0.42)
+            : min(210.0, minLuma + (peakLuma - minLuma) * 0.58)
         let minInkPixelsPerCol = max(1, boxH / 24)
 
         var colHasInk = [Bool](repeating: false, count: boxW)
@@ -386,24 +380,71 @@ public final class VisionOCREngine: Sendable {
         let refCharW = cjkWidths.isEmpty ? boxH : cjkWidths[cjkWidths.count / 2]
         guard refCharW > 0 else { return raw }
 
-        func isPunctuation(_ ch: Character) -> Bool {
-            ch.unicodeScalars.allSatisfy { CharacterSet.punctuationCharacters.contains($0) }
-        }
+        let dialogueDashChars: Set<Character> = ["-", "–", "—", "－", "−"]
+        let fullwidthCJKPunctChars: Set<Character> = ["，", "。", "？", "！", "、", "；", "："]
+        let openingPunctChars: Set<Character> = ["(", "[", "{", "（", "【", "《", "「", "『", "“", "‘"]
+        let closingPunctChars: Set<Character> = [")", "]", "}", "）", "】", "》", "」", "』", "”", "’"]
+        let halfwidthStopPunctChars: Set<Character> = ["?", "!", ",", ".", ";", ":"]
+        let symbolTokenChars: Set<Character> = ["@", "#", "♪", "♫"]
+
+        func isDialogueDash(_ ch: Character) -> Bool { dialogueDashChars.contains(ch) }
+        func isFullwidthCJKPunct(_ ch: Character) -> Bool { fullwidthCJKPunctChars.contains(ch) }
+        func isOpeningPunct(_ ch: Character) -> Bool { openingPunctChars.contains(ch) }
+        func isClosingPunct(_ ch: Character) -> Bool { closingPunctChars.contains(ch) }
+        func isHalfwidthStopPunct(_ ch: Character) -> Bool { halfwidthStopPunctChars.contains(ch) }
+        func isSymbolToken(_ ch: Character) -> Bool { symbolTokenChars.contains(ch) }
 
         func hasCJK(_ ch: Character) -> Bool {
             ch.unicodeScalars.contains(where: BilingualScriptHelper.isCJK)
         }
 
+        func isWordLike(_ ch: Character) -> Bool {
+            ch.unicodeScalars.contains { s in
+                BilingualScriptHelper.isCJK(s)
+                    || BilingualScriptHelper.isJapaneseKana(s)
+                    || BilingualScriptHelper.isLatinLetter(s)
+                    || (s.value >= 0x30 && s.value <= 0x39)
+            }
+        }
+
+        enum GapKind {
+            case word
+            case dash(afterFullwidthPunct: Bool)
+            case afterHalfwidthPunct
+        }
+
         // 计算每对相邻候选字符中心之间最宽的连续无前景空白列宽度
-        var pairEmptyRuns: [Int: Int] = [:]
+        var pairGaps: [Int: (emptyPx: Int, kind: GapKind)] = [:]
         var cjkGapSamples: [Int] = []
 
         for i in 0..<(spans.count - 1) {
             let c1 = spans[i]
             let c2 = spans[i + 1]
-            if c1.char.isWhitespace || c2.char.isWhitespace { continue }
-            if isPunctuation(c1.char) || isPunctuation(c2.char) { continue }
-            guard hasCJK(c1.char) || hasCJK(c2.char) else { continue }
+            let ch1 = c1.char
+            let ch2 = c2.char
+
+            if ch1.isWhitespace || ch2.isWhitespace { continue }
+            if isOpeningPunct(ch1) || isClosingPunct(ch2) { continue }
+            if isFullwidthCJKPunct(ch2) || isHalfwidthStopPunct(ch2) { continue }
+            if isDialogueDash(ch1) && isDialogueDash(ch2) { continue }
+
+            let kind: GapKind
+            if isDialogueDash(ch1) || isDialogueDash(ch2) {
+                if isDialogueDash(ch1) && isWordLike(ch2) {
+                    kind = .dash(afterFullwidthPunct: false)
+                } else if isDialogueDash(ch2) && (isWordLike(ch1) || isClosingPunct(ch1) || isFullwidthCJKPunct(ch1) || isHalfwidthStopPunct(ch1)) {
+                    kind = .dash(afterFullwidthPunct: isFullwidthCJKPunct(ch1))
+                } else {
+                    continue
+                }
+            } else if (isWordLike(ch1) || isSymbolToken(ch1)) && (isWordLike(ch2) || isSymbolToken(ch2)) {
+                guard hasCJK(ch1) || hasCJK(ch2) else { continue }
+                kind = .word
+            } else if isHalfwidthStopPunct(ch1) && hasCJK(ch2) {
+                kind = .afterHalfwidthPunct
+            } else {
+                continue
+            }
 
             let searchStart = max(x0, c1.midX)
             let searchEnd = min(x1, c2.midX)
@@ -419,8 +460,8 @@ public final class VisionOCREngine: Sendable {
                     }
                 }
             }
-            pairEmptyRuns[i] = maxRun
-            if hasCJK(c1.char) && hasCJK(c2.char) {
+            pairGaps[i] = (emptyPx: maxRun, kind: kind)
+            if hasCJK(ch1) && hasCJK(ch2) {
                 cjkGapSamples.append(maxRun)
             }
         }
@@ -433,17 +474,37 @@ public final class VisionOCREngine: Sendable {
         rebuilt.reserveCapacity(raw.count + 4)
         for i in 0..<spans.count {
             rebuilt.append(spans[i].char)
-            if let emptyPx = pairEmptyRuns[i] {
+            if let gap = pairGaps[i] {
+                let emptyPx = gap.emptyPx
                 let ratio = Double(emptyPx) / Double(refCharW)
                 let shouldInsertSpace: Bool
-                if ratio >= 0.40 {
-                    shouldInsertSpace = true
-                } else if sortedGaps.count >= 3 && ratio >= 0.28 {
-                    shouldInsertSpace = Double(emptyPx) >= max(Double(medianGap) * 2.0, Double(medianGap) + 5.0)
-                } else if sortedGaps.count == 2 && ratio >= 0.28 {
-                    shouldInsertSpace = Double(emptyPx) >= max(Double(minGap) * 2.2, Double(minGap) + 8.0)
-                } else {
-                    shouldInsertSpace = false
+                switch gap.kind {
+                case .dash(let afterFullwidthPunct):
+                    if afterFullwidthPunct {
+                        shouldInsertSpace = ratio >= 0.45
+                    } else if ratio >= 0.30 {
+                        shouldInsertSpace = true
+                    } else if ratio >= 0.22 {
+                        shouldInsertSpace = sortedGaps.isEmpty
+                            ? (emptyPx >= 10)
+                            : (Double(emptyPx) >= max(Double(medianGap) * 1.9, Double(medianGap) + 5.0))
+                    } else {
+                        shouldInsertSpace = false
+                    }
+                case .word:
+                    if ratio >= 0.40 {
+                        shouldInsertSpace = true
+                    } else if sortedGaps.count >= 3 && ratio >= 0.28 {
+                        shouldInsertSpace = Double(emptyPx) >= max(Double(medianGap) * 2.0, Double(medianGap) + 5.0)
+                    } else if sortedGaps.count == 2 && ratio >= 0.28 {
+                        shouldInsertSpace = Double(emptyPx) >= max(Double(minGap) * 2.2, Double(minGap) + 8.0)
+                    } else {
+                        shouldInsertSpace = false
+                    }
+                case .afterHalfwidthPunct:
+                    shouldInsertSpace = ratio >= 0.30 && (sortedGaps.isEmpty
+                        ? (emptyPx >= 12)
+                        : (Double(emptyPx) >= max(Double(medianGap) * 2.0, Double(medianGap) + 5.0)))
                 }
                 if shouldInsertSpace {
                     rebuilt.append(" ")

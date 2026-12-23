@@ -48,18 +48,139 @@ generate_icns_from_svg() {
 
   if command -v rsvg-convert >/dev/null 2>&1; then
     rsvg-convert -w 1024 -h 1024 "$svg_path" -o "$base_png" || true
-  elif command -v qlmanage >/dev/null 2>&1; then
-    qlmanage -t -s 1024 -o "$tmp_dir" "$svg_path" >/dev/null 2>&1 || true
-    local ql_out="$tmp_dir/$(basename "$svg_path").png"
-    if [[ -f "$ql_out" ]]; then
-      mv "$ql_out" "$base_png"
-    fi
   fi
 
-  if [[ ! -f "$base_png" ]]; then
+  if [[ ! -s "$base_png" ]] && command -v swift >/dev/null 2>&1; then
+    local renderer_swift="$tmp_dir/render_svg.swift"
+    cat > "$renderer_swift" << 'SWIFT'
+import AppKit
+import Foundation
+import WebKit
+
+let args = CommandLine.arguments
+guard args.count == 3 else {
+    fputs("Usage: render_svg <input.svg> <output.png>\n", stderr)
+    exit(2)
+}
+
+let svgURL = URL(fileURLWithPath: args[1])
+let outURL = URL(fileURLWithPath: args[2])
+
+guard let svgText = try? String(contentsOf: svgURL, encoding: .utf8) else {
+    fputs("Failed to read SVG: \(svgURL.path)\n", stderr)
+    exit(1)
+}
+
+final class SVGRenderer: NSObject, WKNavigationDelegate {
+    let webView: WKWebView
+    let outURL: URL
+    var didFinish = false
+
+    init(outURL: URL) {
+        self.outURL = outURL
+        let config = WKWebViewConfiguration()
+        self.webView = WKWebView(frame: NSRect(x: 0, y: 0, width: 1024, height: 1024), configuration: config)
+        super.init()
+        self.webView.navigationDelegate = self
+        self.webView.setValue(false, forKey: "drawsBackground")
+    }
+
+    func render(svg: String) {
+        let html = """
+        <!DOCTYPE html>
+        <html>
+        <head>
+        <meta charset="utf-8">
+        <style>
+          html, body {
+            margin: 0;
+            padding: 0;
+            width: 1024px;
+            height: 1024px;
+            background: transparent;
+            overflow: hidden;
+          }
+          body > svg {
+            width: 1024px;
+            height: 1024px;
+            display: block;
+          }
+        </style>
+        </head>
+        <body>\(svg)</body>
+        </html>
+        """
+        webView.loadHTMLString(html, baseURL: nil)
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+            let snapConfig = WKSnapshotConfiguration()
+            snapConfig.rect = CGRect(x: 0, y: 0, width: 1024, height: 1024)
+            snapConfig.snapshotWidth = 1024
+            snapConfig.afterScreenUpdates = true
+            webView.takeSnapshot(with: snapConfig) { image, error in
+                if let error = error {
+                    fputs("WKWebView snapshot error: \(error.localizedDescription)\n", stderr)
+                    exit(1)
+                }
+                guard
+                    let image = image,
+                    let tiff = image.tiffRepresentation,
+                    let rep = NSBitmapImageRep(data: tiff),
+                    let png = rep.representation(using: .png, properties: [:])
+                else {
+                    fputs("Failed to encode PNG from WKWebView snapshot\n", stderr)
+                    exit(1)
+                }
+                do {
+                    try png.write(to: self.outURL)
+                    self.didFinish = true
+                    exit(0)
+                } catch {
+                    fputs("Failed to write PNG: \(error.localizedDescription)\n", stderr)
+                    exit(1)
+                }
+            }
+        }
+    }
+
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        fputs("WKWebView navigation failed: \(error.localizedDescription)\n", stderr)
+        exit(1)
+    }
+
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        fputs("WKWebView provisional navigation failed: \(error.localizedDescription)\n", stderr)
+        exit(1)
+    }
+}
+
+let app = NSApplication.shared
+app.setActivationPolicy(.prohibited)
+
+let renderer = SVGRenderer(outURL: outURL)
+renderer.render(svg: svgText)
+
+DispatchQueue.main.asyncAfter(deadline: .now() + 15.0) {
+    if !renderer.didFinish {
+        fputs("WKWebView SVG render timed out\n", stderr)
+        exit(1)
+    }
+}
+
+app.run()
+SWIFT
+    swift "$renderer_swift" "$svg_path" "$base_png" || true
+  fi
+
+  if [[ ! -s "$base_png" ]]; then
     rm -rf "$tmp_dir"
     return 1
   fi
+
+  # Normalize to exact 1024x1024 (Retina takeSnapshot may output 2048x2048) while preserving alpha
+  sips -z 1024 1024 "$base_png" --out "$base_png" >/dev/null
 
   local iconset="$tmp_dir/AppIcon.iconset"
   mkdir -p "$iconset"

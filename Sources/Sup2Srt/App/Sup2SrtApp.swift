@@ -60,10 +60,11 @@ public struct Sup2SrtApp: App {
     }
 
     public var body: some Scene {
-        WindowGroup("Sup2Srt v1.0") {
+        WindowGroup("Sup2Srt") {
             MainContentView(appState: appState, appDelegate: appDelegate)
-                .frame(minWidth: 960, idealWidth: 1180, minHeight: 620, idealHeight: 740)
+                .frame(minWidth: 1000, idealWidth: 1240, minHeight: 640, idealHeight: 780)
         }
+        .windowToolbarStyle(UnifiedWindowToolbarStyle(showsTitle: false))
         .commands {
             CommandGroup(replacing: .newItem) {
                 Button("导入 SUP 文件...") {
@@ -196,12 +197,16 @@ public struct MainContentView: View {
             switch appState.screen {
             case .home:
                 HomeView(appState: appState)
+                    .transition(.opacity)
             case .processing:
                 BatchProgressView(appState: appState)
+                    .transition(.opacity)
             case .editor:
                 EditorWorkspaceView(appState: appState)
+                    .transition(.opacity)
             }
         }
+        .animation(.easeInOut(duration: 0.22), value: appState.screen)
         .onAppear {
             appDelegate.bind(appState: appState)
             NSApplication.shared.activate(ignoringOtherApps: true)

@@ -25,11 +25,14 @@ jobs:
           swift --version
 
       - name: Run unit tests
+        env:
+          CI: "true"
         run: swift test
 
       - name: Build Universal macOS .app bundle
         env:
           APP_VERSION: ${{ github.ref_type == 'tag' && github.ref_name || '1.0.0' }}
+          BUILD_NUMBER: ${{ github.run_number }}
         run: |
           chmod +x Scripts/build_app.sh
           ./Scripts/build_app.sh --universal
@@ -38,7 +41,24 @@ jobs:
         run: |
           mkdir -p dist
           ditto -c -k --sequesterRsrc --keepParent build/Sup2Srt.app dist/Sup2Srt-macOS-Universal.zip
-          hdiutil create -volname "Sup2Srt" -srcfolder build/Sup2Srt.app -ov -format UDZO dist/Sup2Srt-macOS-Universal.dmg
+          rm -rf dist/dmg_root
+          mkdir -p dist/dmg_root
+          cp -R build/Sup2Srt.app dist/dmg_root/Sup2Srt.app
+          ln -s /Applications dist/dmg_root/Applications
+          for attempt in 1 2 3; do
+            if hdiutil create -volname "Sup2Srt" -srcfolder dist/dmg_root -ov -format UDZO dist/Sup2Srt-macOS-Universal.dmg; then
+              break
+            fi
+            rm -f dist/Sup2Srt-macOS-Universal.dmg
+            if [ "$attempt" -eq 3 ]; then
+              echo "hdiutil create failed after 3 attempts" >&2
+              rm -rf dist/dmg_root
+              exit 1
+            fi
+            echo "hdiutil create failed (attempt $attempt/3), retrying in 3s..."
+            sleep 3
+          done
+          rm -rf dist/dmg_root
           ls -lh dist/
 
       - name: Upload build artifacts

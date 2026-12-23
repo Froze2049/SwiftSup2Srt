@@ -3,7 +3,12 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 APP_NAME="Sup2Srt"
-VERSION="${APP_VERSION:-1.0.0}"
+RAW_VERSION="${APP_VERSION:-1.0.0}"
+VERSION="${RAW_VERSION#v}"
+if [[ -z "$VERSION" ]]; then
+  VERSION="1.0.0"
+fi
+BUILD_NUM="${BUILD_NUMBER:-1}"
 BUILD_DIR="$ROOT_DIR/build"
 APP_BUNDLE="$BUILD_DIR/${APP_NAME}.app"
 UNIVERSAL=false
@@ -51,9 +56,9 @@ cat > "$APP_BUNDLE/Contents/Info.plist" << PLIST
     <key>CFBundleShortVersionString</key>
     <string>${VERSION}</string>
     <key>CFBundleVersion</key>
-    <string>1</string>
+    <string>${BUILD_NUM}</string>
     <key>LSMinimumSystemVersion</key>
-    <string>13.0</string>
+    <string>11.5</string>
     <key>NSHighResolutionCapable</key>
     <true/>
     <key>NSPrincipalClass</key>

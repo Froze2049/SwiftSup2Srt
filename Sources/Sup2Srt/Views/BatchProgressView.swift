@@ -4,6 +4,7 @@ import AppKit
 /// 批量识别进度视图（原生 macOS 克制视觉风格）
 public struct BatchProgressView: View {
     @ObservedObject var appState: AppState
+    @Environment(\.colorScheme) private var colorScheme
 
     private var headerText: String {
         if appState.documents.count == 1, let first = appState.documents.first {
@@ -11,7 +12,7 @@ public struct BatchProgressView: View {
         } else if appState.documents.count > 1, let first = appState.documents.first {
             return "已选 \(appState.documents.count) 个文件：\(first.fileName) 等"
         }
-        return "准备中..."
+        return "准备中…"
     }
 
     private var subtitleText: String {
@@ -20,9 +21,9 @@ public struct BatchProgressView: View {
             return trimmed
         }
         if appState.totalFramesCount > 0 {
-            return "正在识别字幕帧..."
+            return "正在识别字幕帧…"
         }
-        return "正在解析字幕队列..."
+        return "正在解析字幕队列…"
     }
 
     private var progressFraction: Double {
@@ -46,14 +47,19 @@ public struct BatchProgressView: View {
 
     public var body: some View {
         ZStack {
-            Color(NSColor.windowBackgroundColor)
+            AppSurfaceColors.canvasBackground(for: colorScheme)
+                .ignoresSafeArea()
 
             VStack(alignment: .leading, spacing: 16) {
+                Spacer(minLength: 16)
+
                 topStatusBar
 
                 queueCard
 
                 bottomControlBar
+
+                Spacer(minLength: 16)
             }
             .frame(maxWidth: 680, maxHeight: .infinity)
             .padding(.horizontal, 28)
@@ -98,8 +104,10 @@ public struct BatchProgressView: View {
     // MARK: - Queue Card
 
     private var queueCard: some View {
-        VStack(spacing: 0) {
-            HStack {
+        let listHeight: CGFloat = min(340, max(48, CGFloat(max(1, appState.documents.count)) * 42 + 8))
+
+        return VStack(spacing: 0) {
+            HStack(spacing: 12) {
                 Text("序号")
                     .frame(width: 52, alignment: .leading)
                 Text("文件名")
@@ -135,6 +143,7 @@ public struct BatchProgressView: View {
                             statusBadge(for: doc.status)
                                 .frame(width: 108, alignment: .trailing)
                         }
+                        .frame(minHeight: 22)
                         .padding(.horizontal, 16)
                         .padding(.vertical, 10)
 
@@ -146,9 +155,9 @@ public struct BatchProgressView: View {
                 }
                 .padding(.vertical, 4)
             }
-            .liquidScrollEdgeSoft(.top)
+            .frame(minHeight: 48, idealHeight: listHeight, maxHeight: 340)
         }
-        .liquidConcentricCard(cornerRadius: 10)
+        .liquidConcentricCard(cornerRadius: 16)
     }
 
     // MARK: - Bottom Control Bar

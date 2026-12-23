@@ -291,6 +291,60 @@ final class Sup2SrtTests: XCTestCase {
         let result = VisionOCREngine().recognize(pngData: pngData, language: .zhEnMixed)
         XCTAssertGreaterThanOrEqual(result.confidence, 0)
         XCTAssertLessThanOrEqual(result.confidence, 1)
+        if !result.text.isEmpty {
+            XCTAssertFalse(hasExplodedSingleCharSpaces(result.text), "低对比度暗图不应每字插空格，实际输出：\(result.text)")
+        }
+    }
+
+    func testVisionLowContrastTextDoesNotExplodeSpaces() throws {
+        let cgImage = try XCTUnwrap(renderTestSingleLineCGImage(
+            text: "你好世界我们测试低对比度",
+            width: 960,
+            height: 140,
+            textWhite: 0.08,
+            backgroundWhite: 0.04,
+            backgroundAlpha: 1.0
+        ))
+        let ocr = VisionOCREngine().recognize(cgImage: cgImage, language: .zhEnMixed)
+        if !ocr.text.isEmpty {
+            XCTAssertFalse(
+                hasExplodedSingleCharSpaces(ocr.text),
+                "低对比度帧不应出现每字插空格损坏，实际输出：\(ocr.text)"
+            )
+        }
+    }
+
+    func testVisionOCRPreservesTightHyphensAndNegativeSign() throws {
+        let cases: [(input: String, forbidden: [String], description: String)] = [
+            ("SW-129 夜店小子", ["SW - 129", "SW- 129", "SW -129"], "编号连字符不应被拆开"),
+            ("-5度", ["- 5度", "- 5 度"], "负号不应被拆成空格"),
+            ("Wi-Fi热点", ["Wi - Fi", "Wi- Fi", "Wi -Fi"], "英文连字符不应被拆开")
+        ]
+
+        var ranAnyOCR = false
+        for testCase in cases {
+            let cgImage = try XCTUnwrap(renderTestSingleLineCGImage(
+                text: testCase.input,
+                width: 960,
+                height: 140
+            ))
+            let ocr = VisionOCREngine().recognize(cgImage: cgImage, language: .zhEnMixed)
+            if ocr.text.isEmpty {
+                continue
+            }
+            ranAnyOCR = true
+            let normalized = normalizeDashVariants(ocr.text)
+            for bad in testCase.forbidden {
+                XCTAssertFalse(
+                    normalized.contains(bad),
+                    "\(testCase.description)（输入：\(testCase.input)），实际输出：\(ocr.text)"
+                )
+            }
+        }
+        if ProcessInfo.processInfo.environment["CI"] == "true" && !ranAnyOCR {
+            throw XCTSkip("Vision neural OCR unavailable in headless CI VM.")
+        }
+        XCTAssertTrue(ranAnyOCR, "Vision OCR 应至少识别出一条连字符/负号测试字幕")
     }
 
     func testVisionOCRRekeepsDialogueDashSpaces() throws {
@@ -306,11 +360,7 @@ final class Sup2SrtTests: XCTestCase {
         }
         XCTAssertFalse(ocr.text.isEmpty, "Vision OCR 应能识别合成的对白破折号双语字幕")
 
-        let normalized = ocr.text
-            .replacingOccurrences(of: "–", with: "-")
-            .replacingOccurrences(of: "—", with: "-")
-            .replacingOccurrences(of: "－", with: "-")
-            .replacingOccurrences(of: "−", with: "-")
+        let normalized = normalizeDashVariants(ocr.text)
         XCTAssertTrue(
             normalized.contains("- 我们要什么 - 药"),
             "中文对白应保留破折号前后空格，实际输出：\(ocr.text)"
@@ -321,7 +371,111 @@ final class Sup2SrtTests: XCTestCase {
         )
     }
 
+    func testVisionOCRMultipleDialoguesAndQuotedDialogue() throws {
+        let samples: [String] = [
+            "- 嗨 是接彼得的吗 - 对",
+            "- 我们要什么 - 药",
+            "- 去他的 - 他就是个混蛋",
+            "- “我们要什么” - 药"
+        ]
+
+        var ranAnyOCR = false
+        for sample in samples {
+            let cgImage = try XCTUnwrap(renderTestSingleLineCGImage(
+                text: sample,
+                width: 960,
+                height: 140
+            ))
+            let ocr = VisionOCREngine().recognize(cgImage: cgImage, language: .simplifiedChinese)
+            if ocr.text.isEmpty {
+                continue
+            }
+            ranAnyOCR = true
+            let normalized = normalizeDashVariants(ocr.text)
+                .replacingOccurrences(of: "\"", with: "“")
+            if sample.contains("“") {
+                XCTAssertTrue(
+                    normalized.contains("- “我们要什么"),
+                    "带引号对白应保留破折号后空格，实际输出：\(ocr.text)"
+                )
+            } else {
+                XCTAssertTrue(
+                    normalized.contains(sample),
+                    "多段对白应保留破折号与停顿空格（期望：\(sample)），实际输出：\(ocr.text)"
+                )
+            }
+        }
+        if ProcessInfo.processInfo.environment["CI"] == "true" && !ranAnyOCR {
+            throw XCTSkip("Vision neural OCR unavailable in headless CI VM.")
+        }
+        XCTAssertTrue(ranAnyOCR, "Vision OCR 应能识别合成的多段对白字幕")
+    }
+
     // MARK: - Synthetic PGS Helpers
+
+    private func normalizeDashVariants(_ text: String) -> String {
+        text
+            .replacingOccurrences(of: "–", with: "-")
+            .replacingOccurrences(of: "—", with: "-")
+            .replacingOccurrences(of: "－", with: "-")
+            .replacingOccurrences(of: "−", with: "-")
+    }
+
+    private func hasExplodedSingleCharSpaces(_ text: String) -> Bool {
+        let tokens = text.split(separator: " ")
+        guard tokens.count >= 4 else { return false }
+        let singleCJKCount = tokens.filter { tok in
+            tok.count == 1 && (tok.unicodeScalars.first.map(BilingualScriptHelper.isCJK) ?? false)
+        }.count
+        return singleCJKCount >= 3 && Double(singleCJKCount) / Double(tokens.count) >= 0.6
+    }
+
+    private func renderTestSingleLineCGImage(
+        text: String,
+        width w: Int,
+        height h: Int,
+        textWhite: CGFloat = 1.0,
+        backgroundWhite: CGFloat = 0.0,
+        backgroundAlpha: CGFloat = 0.0
+    ) -> CGImage? {
+        let cs = CGColorSpaceCreateDeviceRGB()
+        var rgba = [UInt8](repeating: 0, count: w * h * 4)
+
+        guard let ctx = CGContext(
+            data: &rgba,
+            width: w,
+            height: h,
+            bitsPerComponent: 8,
+            bytesPerRow: w * 4,
+            space: cs,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else {
+            return nil
+        }
+
+        ctx.setFillColor(red: backgroundWhite, green: backgroundWhite, blue: backgroundWhite, alpha: backgroundAlpha)
+        ctx.fill(CGRect(x: 0, y: 0, width: w, height: h))
+
+        let font = CTFontCreateWithName("PingFangSC-Semibold" as CFString, 42, nil)
+        let attrs: [NSAttributedString.Key: Any] = [
+            NSAttributedString.Key(kCTFontAttributeName as String): font,
+            NSAttributedString.Key(kCTForegroundColorAttributeName as String): CGColor(
+                red: textWhite,
+                green: textWhite,
+                blue: textWhite,
+                alpha: 1.0
+            )
+        ]
+        let attrStr = NSAttributedString(string: text, attributes: attrs)
+        let line = CTLineCreateWithAttributedString(attrStr)
+        let bounds = CTLineGetBoundsWithOptions(line, [])
+        ctx.textPosition = CGPoint(
+            x: (CGFloat(w) - bounds.width) / 2.0,
+            y: (CGFloat(h) - bounds.height) / 2.0 - bounds.origin.y
+        )
+        CTLineDraw(line, ctx)
+        return ctx.makeImage()
+    }
 
     private func renderTestBilingualCGImage(
         topLine: String,

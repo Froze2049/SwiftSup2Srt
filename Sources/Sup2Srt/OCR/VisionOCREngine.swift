@@ -1,5 +1,6 @@
 import Foundation
 import CoreGraphics
+import CoreML
 import ImageIO
 import Vision
 
@@ -30,6 +31,8 @@ public final class VisionOCREngine: Sendable {
 
         var text: String {
             let sorted = boxes.sorted { $0.boundingBox.minX < $1.boundingBox.minX }
+            let noSpaceAfterChars: Set<Character> = ["（", "【", "《", "「", "『", "“", "‘", "(", "["]
+            let noSpaceBeforeChars: Set<Character> = ["）", "】", "》", "」", "』", "”", "’", ")", "]", "，", "。", "？", "！", "、", "；", "："]
             var combined = ""
             var prevBox: TextBox?
             for box in sorted {
@@ -38,9 +41,15 @@ public final class VisionOCREngine: Sendable {
                 if let prev = prevBox, !combined.isEmpty {
                     let prevLast = combined.unicodeScalars.last
                     let currFirst = piece.unicodeScalars.first
+                    let prevLastChar = combined.last
+                    let currFirstChar = piece.first
+                    let skipSpaceForPunct = (prevLastChar.map(noSpaceAfterChars.contains) ?? false)
+                        || (currFirstChar.map(noSpaceBeforeChars.contains) ?? false)
                     let bothCJK = (prevLast.map(BilingualScriptHelper.isCJK) ?? false)
                         && (currFirst.map(BilingualScriptHelper.isCJK) ?? false)
-                    if bothCJK {
+                    if skipSpaceForPunct {
+                        combined += piece
+                    } else if bothCJK {
                         // 两个相邻中文识别框之间若存在明显水平空白间距，保留字幕停顿空格
                         let gap = box.boundingBox.minX - prev.boundingBox.maxX
                         let prevCharW = prev.boundingBox.width / CGFloat(max(1, prev.text.count))
@@ -221,8 +230,21 @@ public final class VisionOCREngine: Sendable {
         do {
             try handler.perform([request])
         } catch {
-            guard !request.usesCPUOnly else { return [] }
-            request.usesCPUOnly = true
+            if #available(macOS 14.0, *) {
+                if let current = request.computeDevice(for: .main), case .cpu = current {
+                    return []
+                }
+                guard let cpu = MLComputeDevice.allComputeDevices.first(where: {
+                    if case .cpu = $0 { return true }
+                    return false
+                }) else {
+                    return []
+                }
+                request.setComputeDevice(cpu, for: .main)
+            } else {
+                guard !request.usesCPUOnly else { return [] }
+                request.usesCPUOnly = true
+            }
             let cpuHandler = VNImageRequestHandler(cgImage: image, options: [:])
             do {
                 try cpuHandler.perform([request])
@@ -325,9 +347,11 @@ public final class VisionOCREngine: Sendable {
             }
         }
 
+        guard peakLuma - minLuma >= 12.0 else { return raw }
+
         let inkThreshold: Double = darkBackground
-            ? max(48.0, minLuma + (peakLuma - minLuma) * 0.42)
-            : min(210.0, minLuma + (peakLuma - minLuma) * 0.58)
+            ? minLuma + (peakLuma - minLuma) * 0.42
+            : minLuma + (peakLuma - minLuma) * 0.58
         let minInkPixelsPerCol = max(1, boxH / 24)
 
         var colHasInk = [Bool](repeating: false, count: boxW)
@@ -347,11 +371,15 @@ public final class VisionOCREngine: Sendable {
             }
         }
 
+        let inkedCols = colHasInk.reduce(0) { $0 + ($1 ? 1 : 0) }
+        guard inkedCols >= max(4, boxW / 8) else { return raw }
+
         // 获取逐字符像素 X 范围
         struct CharSpan {
             let char: Character
             let minX: Int
             let maxX: Int
+            let hasBox: Bool
             var midX: Int { (minX + maxX) / 2 }
             var width: Int { max(0, maxX - minX) }
         }
@@ -365,16 +393,16 @@ public final class VisionOCREngine: Sendable {
             if let rectObs = try? candidate.boundingBox(for: idx..<nextIdx) {
                 let cx0 = max(x0, Int(floor(rectObs.boundingBox.minX * CGFloat(imageWidth))))
                 let cx1 = min(x1, Int(ceil(rectObs.boundingBox.maxX * CGFloat(imageWidth))))
-                spans.append(CharSpan(char: ch, minX: cx0, maxX: cx1))
+                spans.append(CharSpan(char: ch, minX: cx0, maxX: cx1, hasBox: true))
             } else {
-                return raw
+                spans.append(CharSpan(char: ch, minX: x0, maxX: x0, hasBox: false))
             }
             idx = nextIdx
         }
         guard spans.count == raw.count else { return raw }
 
         let cjkWidths = spans
-            .filter { $0.char.unicodeScalars.contains(where: BilingualScriptHelper.isCJK) && $0.width > 0 }
+            .filter { $0.hasBox && $0.char.unicodeScalars.contains(where: BilingualScriptHelper.isCJK) && $0.width > 0 }
             .map(\.width)
             .sorted()
         let refCharW = cjkWidths.isEmpty ? boxH : cjkWidths[cjkWidths.count / 2]
@@ -394,6 +422,20 @@ public final class VisionOCREngine: Sendable {
         func isHalfwidthStopPunct(_ ch: Character) -> Bool { halfwidthStopPunctChars.contains(ch) }
         func isSymbolToken(_ ch: Character) -> Bool { symbolTokenChars.contains(ch) }
 
+        func isASCIIAlphaNum(_ ch: Character) -> Bool {
+            guard ch.unicodeScalars.count == 1, let s = ch.unicodeScalars.first else { return false }
+            let v = s.value
+            return (v >= 0x30 && v <= 0x39)
+                || (v >= 0x41 && v <= 0x5A)
+                || (v >= 0x61 && v <= 0x7A)
+        }
+
+        func isDigit(_ ch: Character) -> Bool {
+            guard ch.unicodeScalars.count == 1, let s = ch.unicodeScalars.first else { return false }
+            let v = s.value
+            return (v >= 0x30 && v <= 0x39) || (v >= 0xFF10 && v <= 0xFF19)
+        }
+
         func hasCJK(_ ch: Character) -> Bool {
             ch.unicodeScalars.contains(where: BilingualScriptHelper.isCJK)
         }
@@ -404,12 +446,18 @@ public final class VisionOCREngine: Sendable {
                     || BilingualScriptHelper.isJapaneseKana(s)
                     || BilingualScriptHelper.isLatinLetter(s)
                     || (s.value >= 0x30 && s.value <= 0x39)
+                    || (s.value >= 0xFF10 && s.value <= 0xFF19)
+                    || (s.value >= 0xFF21 && s.value <= 0xFF3A)
+                    || (s.value >= 0xFF41 && s.value <= 0xFF5A)
+                    || (s.value >= 0xAC00 && s.value <= 0xD7AF)
             }
         }
 
         enum GapKind {
             case word
             case dash(afterFullwidthPunct: Bool)
+            case dashTightAlnum
+            case dashBeforeDigit
             case afterHalfwidthPunct
         }
 
@@ -420,6 +468,7 @@ public final class VisionOCREngine: Sendable {
         for i in 0..<(spans.count - 1) {
             let c1 = spans[i]
             let c2 = spans[i + 1]
+            guard c1.hasBox && c2.hasBox else { continue }
             let ch1 = c1.char
             let ch2 = c2.char
 
@@ -430,9 +479,25 @@ public final class VisionOCREngine: Sendable {
 
             let kind: GapKind
             if isDialogueDash(ch1) || isDialogueDash(ch2) {
-                if isDialogueDash(ch1) && isWordLike(ch2) {
+                let isTightAlnumBeforeDash = isDialogueDash(ch2)
+                    && isASCIIAlphaNum(ch1)
+                    && i + 2 < spans.count
+                    && isASCIIAlphaNum(spans[i + 2].char)
+                let isTightAlnumAfterDash = isDialogueDash(ch1)
+                    && isASCIIAlphaNum(ch2)
+                    && i - 1 >= 0
+                    && isASCIIAlphaNum(spans[i - 1].char)
+                if isTightAlnumBeforeDash || isTightAlnumAfterDash {
+                    kind = .dashTightAlnum
+                } else if isDialogueDash(ch1)
+                    && isDigit(ch2)
+                    && (i == 0 || !spans[i - 1].char.isWhitespace) {
+                    kind = .dashBeforeDigit
+                } else if isDialogueDash(ch1)
+                    && (isWordLike(ch2) || isOpeningPunct(ch2) || ch2 == "\"" || ch2 == "'") {
                     kind = .dash(afterFullwidthPunct: false)
-                } else if isDialogueDash(ch2) && (isWordLike(ch1) || isClosingPunct(ch1) || isFullwidthCJKPunct(ch1) || isHalfwidthStopPunct(ch1)) {
+                } else if isDialogueDash(ch2)
+                    && (isWordLike(ch1) || isClosingPunct(ch1) || isFullwidthCJKPunct(ch1) || isHalfwidthStopPunct(ch1) || ch1 == "…") {
                     kind = .dash(afterFullwidthPunct: isFullwidthCJKPunct(ch1))
                 } else {
                     continue
@@ -469,6 +534,10 @@ public final class VisionOCREngine: Sendable {
         let sortedGaps = cjkGapSamples.sorted()
         let medianGap = sortedGaps.isEmpty ? 0 : sortedGaps[sortedGaps.count / 2]
         let minGap = sortedGaps.first ?? 0
+        let deltaSmall = max(3.0, Double(refCharW) * 0.10)
+        let deltaMed = max(4.0, Double(refCharW) * 0.14)
+        let minFallbackPx = max(4, Int((Double(refCharW) * 0.22).rounded()))
+        let minHalfwidthFallbackPx = max(5, Int((Double(refCharW) * 0.26).rounded()))
 
         var rebuilt = ""
         rebuilt.reserveCapacity(raw.count + 4)
@@ -479,15 +548,21 @@ public final class VisionOCREngine: Sendable {
                 let ratio = Double(emptyPx) / Double(refCharW)
                 let shouldInsertSpace: Bool
                 switch gap.kind {
+                case .dashTightAlnum:
+                    shouldInsertSpace = ratio >= 0.45
+                case .dashBeforeDigit:
+                    shouldInsertSpace = ratio >= 0.32 && (sortedGaps.isEmpty
+                        ? (emptyPx >= minFallbackPx)
+                        : (Double(emptyPx) >= max(Double(medianGap) * 2.0, Double(medianGap) + deltaMed)))
                 case .dash(let afterFullwidthPunct):
                     if afterFullwidthPunct {
-                        shouldInsertSpace = ratio >= 0.45
+                        shouldInsertSpace = ratio >= 0.65
                     } else if ratio >= 0.30 {
                         shouldInsertSpace = true
                     } else if ratio >= 0.22 {
                         shouldInsertSpace = sortedGaps.isEmpty
-                            ? (emptyPx >= 10)
-                            : (Double(emptyPx) >= max(Double(medianGap) * 1.9, Double(medianGap) + 5.0))
+                            ? (emptyPx >= minFallbackPx)
+                            : (Double(emptyPx) >= max(Double(medianGap) * 1.9, Double(medianGap) + deltaSmall))
                     } else {
                         shouldInsertSpace = false
                     }
@@ -495,16 +570,16 @@ public final class VisionOCREngine: Sendable {
                     if ratio >= 0.40 {
                         shouldInsertSpace = true
                     } else if sortedGaps.count >= 3 && ratio >= 0.28 {
-                        shouldInsertSpace = Double(emptyPx) >= max(Double(medianGap) * 2.0, Double(medianGap) + 5.0)
+                        shouldInsertSpace = Double(emptyPx) >= max(Double(medianGap) * 2.0, Double(medianGap) + deltaSmall)
                     } else if sortedGaps.count == 2 && ratio >= 0.28 {
-                        shouldInsertSpace = Double(emptyPx) >= max(Double(minGap) * 2.2, Double(minGap) + 8.0)
+                        shouldInsertSpace = Double(emptyPx) >= max(Double(minGap) * 2.2, Double(minGap) + deltaMed)
                     } else {
                         shouldInsertSpace = false
                     }
                 case .afterHalfwidthPunct:
                     shouldInsertSpace = ratio >= 0.30 && (sortedGaps.isEmpty
-                        ? (emptyPx >= 12)
-                        : (Double(emptyPx) >= max(Double(medianGap) * 2.0, Double(medianGap) + 5.0)))
+                        ? (emptyPx >= minHalfwidthFallbackPx)
+                        : (Double(emptyPx) >= max(Double(medianGap) * 2.0, Double(medianGap) + deltaSmall)))
                 }
                 if shouldInsertSpace {
                     rebuilt.append(" ")

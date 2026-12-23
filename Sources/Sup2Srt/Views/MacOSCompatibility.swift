@@ -7,20 +7,40 @@ import UniformTypeIdentifiers
 public extension View {
     @ViewBuilder
     func compatProminentButton() -> some View {
+        #if compiler(>=6.2)
+        if #available(macOS 26.0, *) {
+            self.buttonStyle(.glassProminent)
+        } else if #available(macOS 12.0, *) {
+            self.buttonStyle(.borderedProminent)
+        } else {
+            self.buttonStyle(CompatProminentButtonStyle())
+        }
+        #else
         if #available(macOS 12.0, *) {
             self.buttonStyle(.borderedProminent)
         } else {
             self.buttonStyle(CompatProminentButtonStyle())
         }
+        #endif
     }
 
     @ViewBuilder
     func compatBorderedButton() -> some View {
+        #if compiler(>=6.2)
+        if #available(macOS 26.0, *) {
+            self.buttonStyle(.glass)
+        } else if #available(macOS 12.0, *) {
+            self.buttonStyle(.bordered)
+        } else {
+            self.buttonStyle(BorderedButtonStyle())
+        }
+        #else
         if #available(macOS 12.0, *) {
             self.buttonStyle(.bordered)
         } else {
             self.buttonStyle(BorderedButtonStyle())
         }
+        #endif
     }
 
     @ViewBuilder

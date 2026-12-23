@@ -17,12 +17,14 @@ public struct SubtitleDocument: Identifiable, Sendable {
     public var errorMessage: String?
     public var items: [SubtitleItem]
     public var undoStack: [[SubtitleItem]]
+    public var hasUnsavedChanges: Bool
 
     public init(
         id: UUID = UUID(),
         sourceURL: URL,
         status: FileTaskStatus = .waiting,
-        items: [SubtitleItem] = []
+        items: [SubtitleItem] = [],
+        hasUnsavedChanges: Bool = false
     ) {
         self.id = id
         self.sourceURL = sourceURL
@@ -30,6 +32,7 @@ public struct SubtitleDocument: Identifiable, Sendable {
         self.status = status
         self.items = items
         self.undoStack = []
+        self.hasUnsavedChanges = hasUnsavedChanges
     }
 
     public var suggestedSRTFileName: String {
@@ -63,4 +66,9 @@ public enum SubtitleFilterMode: String, CaseIterable, Identifiable {
     case checked = "已勾选"
 
     public var id: String { rawValue }
+}
+
+public enum PendingDestructiveAction: Equatable, Sendable {
+    case returnToHome
+    case importFiles([URL])
 }

@@ -7,6 +7,11 @@ public enum SRTToolbox {
         public let removedCount: Int
     }
 
+    public struct ReflowResult: Sendable {
+        public let items: [SubtitleItem]
+        public let adjustedCount: Int
+    }
+
     public enum BilingualFilterMode: String, CaseIterable, Identifiable, Sendable {
         case keepBoth = "保留双语（中 + 英）"
         case chineseOnly = "仅保留中文行"
@@ -49,8 +54,11 @@ public enum SRTToolbox {
             if (sameText && isAdjacent) || (sameBitmap && isAdjacent) || fuzzySame {
                 // 延续时间轴到后一条的结束时间
                 prev.endTime = max(prev.endTime, item.endTime)
-                // 保留置信度更高或文本更完整的版本
-                if item.confidence > prev.confidence + 0.05 && trimmed.count >= prevTrimmed.count {
+                // 保留更完整或置信度更高的版本（避免渐入残缺帧覆盖完整字幕）
+                let shouldReplaceText = (prevTrimmed.isEmpty && !trimmed.isEmpty)
+                    || (trimmed.count > prevTrimmed.count + 2 && item.confidence >= prev.confidence - 0.15)
+                    || (item.confidence > prev.confidence + 0.05 && trimmed.count >= prevTrimmed.count)
+                if shouldReplaceText {
                     prev.text = item.text
                     prev.confidence = item.confidence
                 }
@@ -122,6 +130,73 @@ public enum SRTToolbox {
             copy.endTime = max(copy.startTime + 0.04, item.endTime + delta)
             return copy
         }
+    }
+
+    /// 重排：按 (startTime, index) 升序排序、修复时间轴重叠、确保每条时长至少 0.04s 并重新编号
+    public static func reflow(_ items: [SubtitleItem]) -> ReflowResult {
+        guard !items.isEmpty else {
+            return ReflowResult(items: [], adjustedCount: 0)
+        }
+
+        let minDuration: TimeInterval = 0.04
+        var result = items.sorted { lhs, rhs in
+            if lhs.startTime != rhs.startTime {
+                return lhs.startTime < rhs.startTime
+            }
+            return lhs.index < rhs.index
+        }
+
+        var adjustedCount = 0
+        for i in items.indices where result[i].id != items[i].id {
+            adjustedCount += 1
+        }
+
+        if result.count >= 2 {
+            for i in 0..<(result.count - 1) {
+                let currStart = result[i + 1].startTime
+                if result[i].endTime > currStart {
+                    let clamped = max(result[i].startTime + minDuration, currStart - 0.001)
+                    if clamped != result[i].endTime {
+                        result[i].endTime = clamped
+                        adjustedCount += 1
+                    }
+                }
+            }
+        }
+
+        for i in result.indices {
+            let minimumEnd = result[i].startTime + minDuration
+            if result[i].endTime < minimumEnd {
+                result[i].endTime = minimumEnd
+                adjustedCount += 1
+            }
+        }
+
+        return ReflowResult(items: reindex(result), adjustedCount: adjustedCount)
+    }
+
+    /// 批量导出防重名覆盖：若小写文件名已存在，自动追加 (2)、(3)... 直到不冲突
+    public static func uniqueFileURL(
+        in directory: URL,
+        preferredFileName: String,
+        usedLowercasedNames: inout Set<String>
+    ) -> URL {
+        let nsName = preferredFileName as NSString
+        let ext = nsName.pathExtension
+        let base = ext.isEmpty ? preferredFileName : nsName.deletingPathExtension
+
+        var candidate = preferredFileName
+        var suffix = 2
+        while usedLowercasedNames.contains(candidate.lowercased()) {
+            if ext.isEmpty {
+                candidate = "\(base) (\(suffix))"
+            } else {
+                candidate = "\(base) (\(suffix)).\(ext)"
+            }
+            suffix += 1
+        }
+        usedLowercasedNames.insert(candidate.lowercased())
+        return directory.appendingPathComponent(candidate)
     }
 
     /// 重新从 1 开始顺序编号

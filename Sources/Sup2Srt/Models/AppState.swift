@@ -31,6 +31,7 @@ public final class AppState: ObservableObject {
     @Published public var showTimeShiftSheet: Bool = false
     @Published public var isDropTargeted: Bool = false
     @Published public var timeShiftMsInput: String = "0"
+    @Published public var pendingDestructiveAction: PendingDestructiveAction? = nil
 
     private var batchTask: Task<Void, Never>?
     private var reOCRTask: Task<Void, Never>?
@@ -52,6 +53,14 @@ public final class AppState: ObservableObject {
     public var selectedItemIndex: Int? {
         guard let doc = activeDocument, let selectedItemId else { return nil }
         return doc.items.firstIndex(where: { $0.id == selectedItemId })
+    }
+
+    public var hasAnyUnsavedChanges: Bool {
+        documents.contains(where: \.hasUnsavedChanges)
+    }
+
+    public var canMutateDocument: Bool {
+        screen == .editor && !isReOCRing && activeDocument != nil
     }
 
     public var filteredItems: [SubtitleItem] {
@@ -88,25 +97,97 @@ public final class AppState: ObservableObject {
         panel.allowsMultipleSelection = true
         panel.allowedContentTypes = [.init(filenameExtension: "sup") ?? .data]
 
-        if panel.runModal() == .OK {
-            let urls = panel.urls.filter { $0.pathExtension.lowercased() == "sup" }
-            if !urls.isEmpty {
-                startBatchConversion(urls: urls)
-            }
+        if panel.runModal() == .OK, !panel.urls.isEmpty {
+            requestImport(urls: panel.urls)
         }
     }
 
-    public func handleDroppedURLs(_ urls: [URL]) {
-        let supURLs = urls.filter { $0.pathExtension.lowercased() == "sup" }
+    public func extractSupURLs(from urls: [URL]) -> [URL] {
+        let fm = FileManager.default
+        var found: [URL] = []
+        var seenPaths: Set<String> = []
+
+        func appendIfValid(_ url: URL) {
+            let standardized = url.standardizedFileURL
+            guard standardized.pathExtension.lowercased() == "sup" else { return }
+            let path = standardized.path
+            if seenPaths.insert(path).inserted {
+                found.append(standardized)
+            }
+        }
+
+        for url in urls {
+            var isDirectory: ObjCBool = false
+            let exists = fm.fileExists(atPath: url.path, isDirectory: &isDirectory)
+            if exists && isDirectory.boolValue {
+                guard let enumerator = fm.enumerator(
+                    at: url,
+                    includingPropertiesForKeys: [.isDirectoryKey],
+                    options: [.skipsHiddenFiles]
+                ) else { continue }
+                for case let childURL as URL in enumerator {
+                    var childIsDir: ObjCBool = false
+                    if fm.fileExists(atPath: childURL.path, isDirectory: &childIsDir), !childIsDir.boolValue {
+                        appendIfValid(childURL)
+                    }
+                }
+            } else {
+                appendIfValid(url)
+            }
+        }
+
+        return found.sorted { $0.path < $1.path }
+    }
+
+    public func requestImport(urls: [URL]) {
+        let supURLs = extractSupURLs(from: urls)
         guard !supURLs.isEmpty else {
             errorAlertMessage = "仅支持导入 .sup 格式的蓝光 PGS 字幕文件。"
             return
         }
-        startBatchConversion(urls: supURLs)
+        if screen == .editor && hasAnyUnsavedChanges {
+            pendingDestructiveAction = .importFiles(supURLs)
+        } else {
+            startBatchConversion(urls: supURLs)
+        }
+    }
+
+    public func handleIncomingURLs(_ urls: [URL]) {
+        requestImport(urls: urls)
+    }
+
+    public func handleDroppedURLs(_ urls: [URL]) {
+        requestImport(urls: urls)
+    }
+
+    public func requestReturnToHome() {
+        if screen == .editor && hasAnyUnsavedChanges {
+            pendingDestructiveAction = .returnToHome
+        } else {
+            returnToHome()
+        }
+    }
+
+    public func confirmPendingDestructiveAction() {
+        guard let action = pendingDestructiveAction else { return }
+        pendingDestructiveAction = nil
+        switch action {
+        case .returnToHome:
+            returnToHome()
+        case .importFiles(let urls):
+            startBatchConversion(urls: urls)
+        }
+    }
+
+    public func cancelPendingDestructiveAction() {
+        pendingDestructiveAction = nil
     }
 
     public func startBatchConversion(urls: [URL]) {
         batchTask?.cancel()
+        reOCRTask?.cancel()
+        isReOCRing = false
+        reOCRProgressText = ""
         documents = urls.map { SubtitleDocument(sourceURL: $0, status: .waiting) }
         activeDocumentId = documents.first?.id
         selectedItemId = nil
@@ -241,6 +322,9 @@ public final class AppState: ObservableObject {
     public func returnToHome() {
         batchTask?.cancel()
         reOCRTask?.cancel()
+        isReOCRing = false
+        reOCRProgressText = ""
+        pendingDestructiveAction = nil
         documents = []
         activeDocumentId = nil
         selectedItemId = nil
@@ -271,22 +355,25 @@ public final class AppState: ObservableObject {
 
     public func reRecognizeCheckedItems(using language: OCRLanguage) {
         guard let docIdx = activeDocumentIndex else { return }
-        let targets = documents[docIdx].items.enumerated().filter { $0.element.isChecked }
+        let docId = documents[docIdx].id
+        let targets = documents[docIdx].items
+            .filter(\.isChecked)
+            .map { (itemId: $0.id, pngData: $0.pngData) }
         guard !targets.isEmpty else {
             showBanner("请先在左侧列表勾选需要二次识别的字幕条")
             return
         }
-        runReOCR(docIdx: docIdx, targets: targets.map { ($0.offset, $0.element) }, language: language)
+        runReOCR(docId: docId, targets: targets, language: language)
     }
 
     public func reRecognizeSingleItem(_ itemId: UUID, using language: OCRLanguage) {
         guard let docIdx = activeDocumentIndex,
-              let itemIdx = documents[docIdx].items.firstIndex(where: { $0.id == itemId }) else { return }
-        let item = documents[docIdx].items[itemIdx]
-        runReOCR(docIdx: docIdx, targets: [(itemIdx, item)], language: language)
+              let item = documents[docIdx].items.first(where: { $0.id == itemId }) else { return }
+        runReOCR(docId: documents[docIdx].id, targets: [(itemId: item.id, pngData: item.pngData)], language: language)
     }
 
-    private func runReOCR(docIdx: Int, targets: [(Int, SubtitleItem)], language: OCRLanguage) {
+    private func runReOCR(docId: UUID, targets: [(itemId: UUID, pngData: Data)], language: OCRLanguage) {
+        guard let docIdx = documents.firstIndex(where: { $0.id == docId }) else { return }
         reOCRTask?.cancel()
         pushUndoSnapshot(docIdx: docIdx)
         isReOCRing = true
@@ -296,33 +383,49 @@ public final class AppState: ObservableObject {
         reOCRTask = Task { [weak self] in
             guard let self else { return }
             var done = 0
-            for (itemIdx, item) in targets {
+            for target in targets {
                 if Task.isCancelled { break }
+                let pngData = target.pngData
                 let result = await Task.detached(priority: .userInitiated) {
-                    engine.recognize(pngData: item.pngData, language: language)
+                    engine.recognize(pngData: pngData, language: language)
                 }.value
 
-                if docIdx < self.documents.count && itemIdx < self.documents[docIdx].items.count {
-                    self.documents[docIdx].items[itemIdx].text = result.text
-                    self.documents[docIdx].items[itemIdx].confidence = result.confidence
-                    self.documents[docIdx].items[itemIdx].languageUsed = language
+                if Task.isCancelled { break }
+                if let currentDocIdx = self.documents.firstIndex(where: { $0.id == docId }),
+                   let currentItemIdx = self.documents[currentDocIdx].items.firstIndex(where: { $0.id == target.itemId }) {
+                    self.documents[currentDocIdx].items[currentItemIdx].text = result.text
+                    self.documents[currentDocIdx].items[currentItemIdx].confidence = result.confidence
+                    self.documents[currentDocIdx].items[currentItemIdx].languageUsed = language
+                    self.documents[currentDocIdx].hasUnsavedChanges = true
                 }
                 done += 1
                 self.reOCRProgressText = "正在使用「\(language.displayName)」二次识别 \(done)/\(targets.count)..."
             }
-            self.isReOCRing = false
-            self.reOCRProgressText = ""
-            self.showBanner("已完成 \(done) 条字幕的「\(language.displayName)」二次识别")
+            if !Task.isCancelled {
+                self.isReOCRing = false
+                self.reOCRProgressText = ""
+                self.showBanner("已完成 \(done) 条字幕的「\(language.displayName)」二次识别")
+            }
         }
     }
 
     // MARK: - SRT 字幕工具箱
 
+    public func markActiveDocumentEdited() {
+        guard let docIdx = activeDocumentIndex else { return }
+        documents[docIdx].hasUnsavedChanges = true
+    }
+
     public func deduplicateActiveDocument() {
+        guard !isReOCRing else {
+            showBanner("二次识别进行中，请稍候再修改字幕")
+            return
+        }
         guard let docIdx = activeDocumentIndex else { return }
         pushUndoSnapshot(docIdx: docIdx)
         let res = SRTToolbox.deduplicate(documents[docIdx].items)
         documents[docIdx].items = res.items
+        documents[docIdx].hasUnsavedChanges = true
         ensureValidSelection()
         if res.removedCount > 0 {
             showBanner("已合并并去除 \(res.removedCount) 条重复 PGS 字幕")
@@ -331,36 +434,99 @@ public final class AppState: ObservableObject {
         }
     }
 
+    public func deduplicateAllDocuments() {
+        guard !isReOCRing else {
+            showBanner("二次识别进行中，请稍候再修改字幕")
+            return
+        }
+        var totalRemoved = 0
+        var processedCount = 0
+        for docIdx in documents.indices where !documents[docIdx].items.isEmpty {
+            pushUndoSnapshot(docIdx: docIdx)
+            let res = SRTToolbox.deduplicate(documents[docIdx].items)
+            documents[docIdx].items = res.items
+            documents[docIdx].hasUnsavedChanges = true
+            totalRemoved += res.removedCount
+            processedCount += 1
+        }
+        ensureValidSelection()
+        if processedCount == 0 {
+            showBanner("当前没有可去重的字幕文件")
+        } else if totalRemoved > 0 {
+            showBanner("已在 \(processedCount) 个文件中合并并去除 \(totalRemoved) 条重复 PGS 字幕")
+        } else {
+            showBanner("所有文件中均未发现连续重复的字幕条目")
+        }
+    }
+
+    public func reflowActiveDocument() {
+        guard !isReOCRing else {
+            showBanner("二次识别进行中，请稍候再修改字幕")
+            return
+        }
+        guard let docIdx = activeDocumentIndex else { return }
+        pushUndoSnapshot(docIdx: docIdx)
+        let res = SRTToolbox.reflow(documents[docIdx].items)
+        documents[docIdx].items = res.items
+        documents[docIdx].hasUnsavedChanges = true
+        ensureValidSelection()
+        if res.adjustedCount > 0 {
+            showBanner("已重排时间轴与编号，共修正 \(res.adjustedCount) 处异常")
+        } else {
+            showBanner("时间轴顺序与时长正常，已重新编号")
+        }
+    }
+
     public func removeEmptyFromActiveDocument() {
+        guard !isReOCRing else {
+            showBanner("二次识别进行中，请稍候再修改字幕")
+            return
+        }
         guard let docIdx = activeDocumentIndex else { return }
         pushUndoSnapshot(docIdx: docIdx)
         let res = SRTToolbox.removeEmpty(documents[docIdx].items)
         documents[docIdx].items = res.items
+        documents[docIdx].hasUnsavedChanges = true
         ensureValidSelection()
         showBanner(res.removedCount > 0 ? "已清理 \(res.removedCount) 条空白字幕" : "当前没有空白字幕")
     }
 
     public func applyBilingualTool(_ mode: SRTToolbox.BilingualFilterMode) {
+        guard !isReOCRing else {
+            showBanner("二次识别进行中，请稍候再修改字幕")
+            return
+        }
         guard let docIdx = activeDocumentIndex else { return }
         pushUndoSnapshot(docIdx: docIdx)
         documents[docIdx].items = SRTToolbox.normalizeBilingual(documents[docIdx].items, mode: mode)
+        documents[docIdx].hasUnsavedChanges = true
         ensureValidSelection()
         showBanner("已执行「\(mode.rawValue)」处理")
     }
 
     public func shiftActiveTimestamps(milliseconds: Int) {
+        guard !isReOCRing else {
+            showBanner("二次识别进行中，请稍候再修改字幕")
+            return
+        }
         guard let docIdx = activeDocumentIndex else { return }
         pushUndoSnapshot(docIdx: docIdx)
         documents[docIdx].items = SRTToolbox.shiftTimestamps(documents[docIdx].items, offsetMilliseconds: milliseconds)
+        documents[docIdx].hasUnsavedChanges = true
         showBanner("已将全部时间轴偏移 \(milliseconds >= 0 ? "+\(milliseconds)" : "\(milliseconds)") ms")
     }
 
     public func deleteSelectedItem() {
+        guard !isReOCRing else {
+            showBanner("二次识别进行中，请稍候再修改字幕")
+            return
+        }
         guard let docIdx = activeDocumentIndex,
               let itemIdx = selectedItemIndex else { return }
         pushUndoSnapshot(docIdx: docIdx)
         documents[docIdx].items.remove(at: itemIdx)
         documents[docIdx].items = SRTToolbox.reindex(documents[docIdx].items)
+        documents[docIdx].hasUnsavedChanges = true
         if itemIdx < documents[docIdx].items.count {
             selectedItemId = documents[docIdx].items[itemIdx].id
         } else {
@@ -369,6 +535,10 @@ public final class AppState: ObservableObject {
     }
 
     public func mergeSelectedWithPrevious() {
+        guard !isReOCRing else {
+            showBanner("二次识别进行中，请稍候再修改字幕")
+            return
+        }
         guard let docIdx = activeDocumentIndex,
               let itemIdx = selectedItemIndex,
               itemIdx > 0 else { return }
@@ -386,14 +556,20 @@ public final class AppState: ObservableObject {
         documents[docIdx].items[itemIdx - 1] = prev
         documents[docIdx].items.remove(at: itemIdx)
         documents[docIdx].items = SRTToolbox.reindex(documents[docIdx].items)
+        documents[docIdx].hasUnsavedChanges = true
         selectedItemId = documents[docIdx].items[itemIdx - 1].id
         showBanner("已合并到上一条字幕")
     }
 
     public func undoLastToolboxAction() {
+        guard !isReOCRing else {
+            showBanner("二次识别进行中，请稍候再修改字幕")
+            return
+        }
         guard let docIdx = activeDocumentIndex,
               let snapshot = documents[docIdx].undoStack.popLast() else { return }
         documents[docIdx].items = snapshot
+        documents[docIdx].hasUnsavedChanges = true
         ensureValidSelection()
         showBanner("已撤销上一步批量修改")
     }
@@ -435,7 +611,8 @@ public final class AppState: ObservableObject {
     // MARK: - Export SRT
 
     public func exportCurrentDocument(encoding: SRTTextEncoding? = nil) {
-        guard let doc = activeDocument else { return }
+        guard let docIdx = activeDocumentIndex else { return }
+        let doc = documents[docIdx]
         let enc = encoding ?? exportEncoding
         let panel = NSSavePanel()
         panel.title = "导出 SRT 字幕文件（\(enc.rawValue)）"
@@ -445,6 +622,7 @@ public final class AppState: ObservableObject {
         if panel.runModal() == .OK, let targetURL = panel.url {
             do {
                 try SRTToolbox.exportSRT(items: doc.items, to: targetURL, encoding: enc)
+                documents[docIdx].hasUnsavedChanges = false
                 showBanner("已导出：\(targetURL.lastPathComponent)（\(enc.rawValue)）")
             } catch {
                 errorAlertMessage = "导出失败：\(error.localizedDescription)"
@@ -453,8 +631,8 @@ public final class AppState: ObservableObject {
     }
 
     public func exportAllDocuments(encoding: SRTTextEncoding? = nil) {
-        let validDocs = documents.filter { !$0.items.isEmpty }
-        guard !validDocs.isEmpty else { return }
+        let validIndices = documents.indices.filter { !documents[$0].items.isEmpty }
+        guard !validIndices.isEmpty else { return }
         let enc = encoding ?? exportEncoding
 
         let panel = NSOpenPanel()
@@ -466,11 +644,20 @@ public final class AppState: ObservableObject {
 
         if panel.runModal() == .OK, let dirURL = panel.url {
             var count = 0
+            var usedLowercasedNames: Set<String> = []
             do {
-                for doc in validDocs {
-                    let targetURL = dirURL.appendingPathComponent(doc.suggestedSRTFileName)
+                for docIdx in validIndices {
+                    let doc = documents[docIdx]
+                    let targetURL = SRTToolbox.uniqueFileURL(
+                        in: dirURL,
+                        preferredFileName: doc.suggestedSRTFileName,
+                        usedLowercasedNames: &usedLowercasedNames
+                    )
                     try SRTToolbox.exportSRT(items: doc.items, to: targetURL, encoding: enc)
                     count += 1
+                }
+                for docIdx in validIndices {
+                    documents[docIdx].hasUnsavedChanges = false
                 }
                 showBanner("已批量导出 \(count) 个 SRT 文件（\(enc.rawValue)）")
             } catch {

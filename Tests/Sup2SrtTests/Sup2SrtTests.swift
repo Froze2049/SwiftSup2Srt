@@ -488,6 +488,66 @@ final class Sup2SrtTests: XCTestCase {
         }
     }
 
+    // MARK: - 5. 批量取消与快速重导竞态回归测试
+
+    @MainActor
+    func testCancelBatchDuringParsingDoesNotJumpToEmptyEditor() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("sup2srt-cancel-test-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let (width, height, indices) = renderTestBilingualIndices(
+            topLine: "你好世界",
+            bottomLine: "Hello World"
+        )
+        let supData = buildSyntheticPGS(width: width, height: height, indices: indices, startPTS: 90000, endPTS: 360000)
+        let supURL = tempDir.appendingPathComponent("cancel_during_parse.sup")
+        try supData.write(to: supURL)
+
+        let appState = AppState()
+        appState.startBatchConversion(urls: [supURL])
+        appState.cancelBatchConversion()
+
+        // 等待后台解析彻底完成，确认旧僵尸任务不会将界面拉进 0 条编辑器
+        try await Task.sleep(nanoseconds: 800_000_000)
+        XCTAssertEqual(appState.screen, .home)
+    }
+
+    @MainActor
+    func testCancelThenReimportDoesNotClobberSecondBatch() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("sup2srt-reimport-test-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let (width, height, indices) = renderTestBilingualIndices(
+            topLine: "你好世界",
+            bottomLine: "Hello World"
+        )
+        let supData = buildSyntheticPGS(width: width, height: height, indices: indices, startPTS: 90000, endPTS: 360000)
+        let firstURL = tempDir.appendingPathComponent("first.sup")
+        let secondURL = tempDir.appendingPathComponent("second.sup")
+        try supData.write(to: firstURL)
+        try supData.write(to: secondURL)
+
+        let appState = AppState()
+        appState.startBatchConversion(urls: [firstURL])
+        appState.cancelBatchConversion()
+        appState.startBatchConversion(urls: [secondURL])
+
+        let deadline = Date().addingTimeInterval(15)
+        while appState.screen == .processing && Date() < deadline {
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+
+        XCTAssertEqual(appState.screen, .editor)
+        XCTAssertEqual(appState.documents.count, 1)
+        XCTAssertEqual(appState.documents[0].sourceURL.lastPathComponent, secondURL.lastPathComponent)
+        XCTAssertEqual(appState.documents[0].status, .completed)
+        XCTAssertGreaterThan(appState.documents[0].items.count, 0)
+    }
+
     // MARK: - Synthetic PGS Helpers
 
     private func makeRGBAImage(rgba: [UInt8], width: Int, height: Int) -> CGImage? {

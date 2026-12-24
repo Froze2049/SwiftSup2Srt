@@ -411,7 +411,103 @@ final class Sup2SrtTests: XCTestCase {
         XCTAssertTrue(ranAnyOCR, "Vision OCR 应能识别合成的多段对白字幕")
     }
 
+    func testVisionSkipsEmptyAndHollowBorderFramesQuickly() throws {
+        let engine = VisionOCREngine()
+
+        // 1. 782x71 透明底淡入空心矩形边框（无文字）
+        let borderW = 782
+        let borderH = 71
+        var borderRGBA = [UInt8](repeating: 0, count: borderW * borderH * 4)
+        let alphaByte: UInt8 = 64 // ~0.25 alpha premultiplied white
+        let borderX0 = 8
+        let borderX1 = borderW - 9
+        let borderY0 = 6
+        let borderY1 = borderH - 7
+        let thickness = 2
+        for y in borderY0...borderY1 {
+            for x in borderX0...borderX1 {
+                let onTopOrBottom = y < borderY0 + thickness || y > borderY1 - thickness
+                let onLeftOrRight = x < borderX0 + thickness || x > borderX1 - thickness
+                if onTopOrBottom || onLeftOrRight {
+                    let off = (y * borderW + x) * 4
+                    borderRGBA[off] = alphaByte
+                    borderRGBA[off + 1] = alphaByte
+                    borderRGBA[off + 2] = alphaByte
+                    borderRGBA[off + 3] = alphaByte
+                }
+            }
+        }
+        let borderImage = try XCTUnwrap(makeRGBAImage(rgba: borderRGBA, width: borderW, height: borderH))
+        let borderResult = engine.recognize(cgImage: borderImage, language: .zhEnMixed, frameDuration: 0.042)
+        XCTAssertTrue(borderResult.text.isEmpty, "空心矩形边框帧应返回空文本，实际输出：\(borderResult.text)")
+        XCTAssertEqual(borderResult.confidence, 0)
+
+        // 2. 极少可见像素的空图（< 24 个可见像素）
+        let sparseW = 200
+        let sparseH = 60
+        var sparseRGBA = [UInt8](repeating: 0, count: sparseW * sparseH * 4)
+        for i in 0..<8 {
+            let off = ((20 * sparseW) + 40 + i) * 4
+            sparseRGBA[off] = 255
+            sparseRGBA[off + 1] = 255
+            sparseRGBA[off + 2] = 255
+            sparseRGBA[off + 3] = 255
+        }
+        let sparseImage = try XCTUnwrap(makeRGBAImage(rgba: sparseRGBA, width: sparseW, height: sparseH))
+        let sparseResult = engine.recognize(cgImage: sparseImage, language: .zhEnMixed, frameDuration: 0.042)
+        XCTAssertTrue(sparseResult.text.isEmpty, "极少可见像素空图应返回空文本，实际输出：\(sparseResult.text)")
+        XCTAssertEqual(sparseResult.confidence, 0)
+    }
+
+    func testVisionFastGatePreservesRealSubtitles() throws {
+        let engine = VisionOCREngine()
+        let cases: [(text: String, width: Int, height: Int, textAlpha: CGFloat, fontName: String, label: String)] = [
+            ("守望翻译", 640, 120, 0.30, "PingFangSC-Semibold", "弱光淡入中文(0.30 alpha)"),
+            ("药", 240, 120, 1.0, "PingFangSC-Semibold", "单字中文"),
+            ("No.", 240, 120, 1.0, "Helvetica-Bold", "短英文")
+        ]
+
+        var results: [(label: String, text: String)] = []
+        for testCase in cases {
+            let cgImage = try XCTUnwrap(renderTestSingleLineCGImage(
+                text: testCase.text,
+                width: testCase.width,
+                height: testCase.height,
+                textAlpha: testCase.textAlpha,
+                fontName: testCase.fontName
+            ))
+            let ocr = engine.recognize(cgImage: cgImage, language: .zhEnMixed, frameDuration: 0.042)
+            results.append((label: testCase.label, text: ocr.text))
+        }
+
+        if ProcessInfo.processInfo.environment["CI"] == "true" && results.allSatisfy({ $0.text.isEmpty }) {
+            throw XCTSkip("Vision neural OCR unavailable in headless CI VM.")
+        }
+        for item in results {
+            XCTAssertFalse(item.text.isEmpty, "快检门控不应漏掉真实字幕（\(item.label)），实际输出为空")
+        }
+    }
+
     // MARK: - Synthetic PGS Helpers
+
+    private func makeRGBAImage(rgba: [UInt8], width: Int, height: Int) -> CGImage? {
+        guard width > 0, height > 0, rgba.count == width * height * 4 else { return nil }
+        let cs = CGColorSpaceCreateDeviceRGB()
+        guard let provider = CGDataProvider(data: Data(rgba) as CFData) else { return nil }
+        return CGImage(
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bitsPerPixel: 32,
+            bytesPerRow: width * 4,
+            space: cs,
+            bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
+            provider: provider,
+            decode: nil,
+            shouldInterpolate: false,
+            intent: .defaultIntent
+        )
+    }
 
     private func normalizeDashVariants(_ text: String) -> String {
         text
@@ -435,8 +531,10 @@ final class Sup2SrtTests: XCTestCase {
         width w: Int,
         height h: Int,
         textWhite: CGFloat = 1.0,
+        textAlpha: CGFloat = 1.0,
         backgroundWhite: CGFloat = 0.0,
-        backgroundAlpha: CGFloat = 0.0
+        backgroundAlpha: CGFloat = 0.0,
+        fontName: String = "PingFangSC-Semibold"
     ) -> CGImage? {
         let cs = CGColorSpaceCreateDeviceRGB()
         var rgba = [UInt8](repeating: 0, count: w * h * 4)
@@ -456,14 +554,14 @@ final class Sup2SrtTests: XCTestCase {
         ctx.setFillColor(red: backgroundWhite, green: backgroundWhite, blue: backgroundWhite, alpha: backgroundAlpha)
         ctx.fill(CGRect(x: 0, y: 0, width: w, height: h))
 
-        let font = CTFontCreateWithName("PingFangSC-Semibold" as CFString, 42, nil)
+        let font = CTFontCreateWithName(fontName as CFString, 42, nil)
         let attrs: [NSAttributedString.Key: Any] = [
             NSAttributedString.Key(kCTFontAttributeName as String): font,
             NSAttributedString.Key(kCTForegroundColorAttributeName as String): CGColor(
                 red: textWhite,
                 green: textWhite,
                 blue: textWhite,
-                alpha: 1.0
+                alpha: textAlpha
             )
         ]
         let attrStr = NSAttributedString(string: text, attributes: attrs)

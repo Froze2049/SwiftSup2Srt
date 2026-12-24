@@ -21,11 +21,16 @@ public enum AppSurfaceColors {
             : Color(NSColor.controlBackgroundColor)
     }
 
-    /// 编辑器凹陷输入井底色（暗色 `#1B1B1B` 区隔于 `#1E1E1E` 检查器底色）。
+    /// 编辑器凹陷输入井底色（暗色 `#151515` 与 `#1E1E1E` 检查器底色拉开清晰凹陷井反差）。
     public static func editorWellBackground(for colorScheme: ColorScheme) -> Color {
         colorScheme == .dark
-            ? Color(white: 0.105)
+            ? Color(white: 0.082)
             : Color(NSColor.textBackgroundColor)
+    }
+
+    /// 侧边栏半透明 `.sidebar` 材质上的搜索框背景色，避免不透明实心贴纸感。
+    public static func sidebarSearchBackground(for colorScheme: ColorScheme) -> Color {
+        Color(NSColor.textBackgroundColor).opacity(colorScheme == .dark ? 0.45 : 0.72)
     }
 
     /// 拖放区域背景色（在 `#FFFFFF / #1E1E1E` 窗口底上清晰可见）。
@@ -123,22 +128,8 @@ public extension View {
         )
     }
 
-    /// macOS 26+ 启用柔和滚动边缘玻璃过渡效果，老系统原样返回。
-    @ViewBuilder
-    func liquidScrollEdgeSoft(_ edges: Edge.Set = .top) -> some View {
-        #if compiler(>=6.2)
-        if #available(macOS 26.0, *) {
-            self.scrollEdgeEffectStyle(.soft, for: edges)
-        } else {
-            self
-        }
-        #else
-        self
-        #endif
-    }
-
     /// 内容层（Content Layer）同心圆角高对比卡片容器（遵循 Apple HIG：内容层保持纯净高可读，不滥用 Liquid Glass）。
-    func liquidConcentricCard(cornerRadius: CGFloat = 14) -> some View {
+    func liquidConcentricCard(cornerRadius: CGFloat = 16) -> some View {
         modifier(LiquidConcentricCardModifier(cornerRadius: cornerRadius))
     }
 }

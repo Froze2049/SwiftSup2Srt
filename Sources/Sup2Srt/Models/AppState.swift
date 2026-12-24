@@ -232,8 +232,38 @@ public final class AppState: ObservableObject {
                 return
             }
 
-            // 阶段 2：逐文件并发批处理 OCR（限制并发度为 4，兼顾 Apple Silicon 速度与内存）
+            // 阶段 2：逐文件滑动窗口并发 OCR（最大并发度 4）+ 无损精确缓存 + 高置信度调色板渐出复用
+            let maxConcurrency = 4
             var completedSoFar = 0
+
+            func updateProgress() {
+                self.processedFramesCount = completedSoFar
+                let elapsed = Date().timeIntervalSince(startClock)
+                if completedSoFar >= totalFrames {
+                    self.estimatedRemainingSeconds = 0
+                } else if completedSoFar > 0 && elapsed >= 0.25 {
+                    let rate = elapsed / Double(completedSoFar)
+                    self.estimatedRemainingSeconds = rate * Double(totalFrames - completedSoFar)
+                }
+            }
+
+            func makeSubtitleItem(frame: PGSFrame, ocr: OCRResult) -> SubtitleItem {
+                SubtitleItem(
+                    index: frame.index,
+                    startTime: frame.startTime,
+                    endTime: frame.endTime,
+                    text: ocr.text,
+                    confidence: ocr.confidence,
+                    isChecked: false,
+                    languageUsed: language,
+                    pngData: frame.pngData,
+                    imageWidth: frame.width,
+                    imageHeight: frame.height,
+                    bitmapHash: frame.bitmapHash,
+                    isPaletteUpdate: frame.isPaletteUpdate
+                )
+            }
+
             for bucket in parsedBuckets {
                 if Task.isCancelled {
                     self.documents[bucket.docIndex].status = .cancelled
@@ -243,22 +273,63 @@ public final class AppState: ObservableObject {
                 self.documents[bucket.docIndex].status = .processing
                 let frames = bucket.frames
                 var recognizedItems = [SubtitleItem?](repeating: nil, count: frames.count)
+                var exactPNGCache: [UInt64: [(pngData: Data, result: OCRResult)]] = [:]
+                var nextIndex = 0
+                var inFlight = 0
+                var wasCancelled = false
 
-                let chunkSize = 4
-                var cursor = 0
-                while cursor < frames.count {
-                    if Task.isCancelled {
-                        self.documents[bucket.docIndex].status = .cancelled
-                        return
+                func cachedOCRResult(for frame: PGSFrame, at pos: Int) -> OCRResult? {
+                    // 1. 精确 PNG 字节级缓存（按 bitmapHash 分桶，字节全等比对，零碰撞）
+                    if let entries = exactPNGCache[frame.bitmapHash],
+                       let hit = entries.first(where: {
+                           $0.pngData.count == frame.pngData.count && $0.pngData == frame.pngData
+                       }) {
+                        return hit.result
                     }
-                    let end = min(cursor + chunkSize, frames.count)
-                    let slice = Array(frames[cursor..<end])
 
-                    let batchResults: [(Int, SubtitleItem)] = await withTaskGroup(of: (Int, SubtitleItem).self) { group in
-                        for (offset, frame) in slice.enumerated() {
-                            let globalPos = cursor + offset
+                    // 2. 高置信度调色板更新复用（仅复用紧邻已完成的前帧，且非空高置信度 >= 0.80）
+                    if frame.isPaletteUpdate,
+                       pos > 0,
+                       let prev = recognizedItems[pos - 1],
+                       prev.bitmapHash == frame.bitmapHash,
+                       prev.imageWidth == frame.width,
+                       prev.imageHeight == frame.height,
+                       !prev.text.isEmpty,
+                       prev.confidence >= 0.80 {
+                        return OCRResult(text: prev.text, confidence: prev.confidence)
+                    }
+
+                    return nil
+                }
+
+                await withTaskGroup(of: (Int, SubtitleItem, OCRResult).self) { group in
+                    func fillSlots(into group: inout TaskGroup<(Int, SubtitleItem, OCRResult)>) {
+                        while inFlight < maxConcurrency && nextIndex < frames.count {
+                            if Task.isCancelled {
+                                wasCancelled = true
+                                group.cancelAll()
+                                return
+                            }
+
+                            let pos = nextIndex
+                            let frame = frames[pos]
+                            nextIndex += 1
+
+                            if let cached = cachedOCRResult(for: frame, at: pos) {
+                                recognizedItems[pos] = makeSubtitleItem(frame: frame, ocr: cached)
+                                completedSoFar += 1
+                                updateProgress()
+                                continue
+                            }
+
+                            inFlight += 1
                             group.addTask {
-                                let ocr = engine.recognize(pngData: frame.pngData, language: language)
+                                let duration = max(0, frame.endTime - frame.startTime)
+                                let ocr = engine.recognize(
+                                    pngData: frame.pngData,
+                                    language: language,
+                                    frameDuration: duration
+                                )
                                 let item = SubtitleItem(
                                     index: frame.index,
                                     startTime: frame.startTime,
@@ -273,32 +344,44 @@ public final class AppState: ObservableObject {
                                     bitmapHash: frame.bitmapHash,
                                     isPaletteUpdate: frame.isPaletteUpdate
                                 )
-                                return (globalPos, item)
+                                return (pos, item, ocr)
                             }
                         }
-                        var collected: [(Int, SubtitleItem)] = []
-                        for await res in group {
-                            collected.append(res)
+                    }
+
+                    fillSlots(into: &group)
+
+                    for await (pos, item, ocr) in group {
+                        inFlight -= 1
+                        if Task.isCancelled {
+                            wasCancelled = true
+                            group.cancelAll()
+                            break
                         }
-                        return collected
-                    }
 
-                    for (pos, item) in batchResults {
                         recognizedItems[pos] = item
+                        let frame = frames[pos]
+                        var entries = exactPNGCache[frame.bitmapHash] ?? []
+                        if !entries.contains(where: {
+                            $0.pngData.count == frame.pngData.count && $0.pngData == frame.pngData
+                        }) {
+                            entries.append((pngData: frame.pngData, result: ocr))
+                            exactPNGCache[frame.bitmapHash] = entries
+                        }
+
+                        completedSoFar += 1
+                        updateProgress()
+
+                        fillSlots(into: &group)
+                        if wasCancelled {
+                            break
+                        }
                     }
+                }
 
-                    completedSoFar += slice.count
-                    self.processedFramesCount = completedSoFar
-
-                    let elapsed = Date().timeIntervalSince(startClock)
-                    if completedSoFar > 0 && totalFrames > completedSoFar {
-                        let rate = elapsed / Double(completedSoFar)
-                        self.estimatedRemainingSeconds = rate * Double(totalFrames - completedSoFar)
-                    } else {
-                        self.estimatedRemainingSeconds = 0
-                    }
-
-                    cursor = end
+                if wasCancelled || Task.isCancelled {
+                    self.documents[bucket.docIndex].status = .cancelled
+                    return
                 }
 
                 self.documents[bucket.docIndex].items = recognizedItems.compactMap { $0 }

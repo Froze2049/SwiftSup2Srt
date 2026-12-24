@@ -77,3 +77,17 @@ jobs:
             dist/Sup2Srt-macOS-Universal.zip
             dist/Sup2Srt-macOS-Universal.dmg
           generate_release_notes: true
+          make_latest: "true"
+
+      - name: Create GitHub Release (on main/master push)
+        if: (github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master')) || github.event_name == 'workflow_dispatch'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: build-${{ github.run_number }}
+          name: Sup2Srt Build #${{ github.run_number }}
+          target_commitish: ${{ github.sha }}
+          files: |
+            dist/Sup2Srt-macOS-Universal.zip
+            dist/Sup2Srt-macOS-Universal.dmg
+          generate_release_notes: true
+          make_latest: "true"

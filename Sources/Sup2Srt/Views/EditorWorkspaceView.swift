@@ -1,12 +1,16 @@
 import SwiftUI
 import AppKit
 
+private final class SearchFocusCoordinator: ObservableObject {
+    @Published var requestID: Int = 0
+}
+
 /// 识别与修改主工作区（原生 macOS 26/27 三栏工作台：Vibrancy 侧边栏 + 中性画布与 PGS 衬底视窗 + 平铺分节检查器）
 public struct EditorWorkspaceView: View {
     @ObservedObject var appState: AppState
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.colorScheme) private var colorScheme
-    @State private var searchFocusRequestID = 0
+    @StateObject private var searchFocusCoordinator = SearchFocusCoordinator()
 
     public var body: some View {
         applyEditorToolbar(to: workspaceBody)
@@ -63,7 +67,7 @@ public struct EditorWorkspaceView: View {
         }
         .background(
             Button("") {
-                searchFocusRequestID += 1
+                searchFocusCoordinator.requestID += 1
             }
             .keyboardShortcut("f", modifiers: [.command])
             .opacity(0)
@@ -463,7 +467,7 @@ public struct EditorWorkspaceView: View {
         return VStack(spacing: 0) {
             VStack(spacing: 8) {
                 // 焦点感知搜索框（支持 ⌘F 聚焦与 Esc 清空/退焦）
-                SubtitleSearchField(text: $appState.searchText, focusRequestID: searchFocusRequestID)
+                SubtitleSearchField(text: $appState.searchText, focusRequestID: searchFocusCoordinator.requestID)
 
                 // 原生分段筛选器
                 Picker("筛选", selection: $appState.filterMode) {

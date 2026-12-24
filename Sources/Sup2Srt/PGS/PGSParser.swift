@@ -81,17 +81,23 @@ public final class PGSParser: Sendable {
 
     public init() {}
 
-    public func parse(url: URL) throws -> [PGSFrame] {
+    public func parse(url: URL, isCancelled: (@Sendable () -> Bool)? = nil) throws -> [PGSFrame] {
+        if isCancelled?() == true {
+            throw CancellationError()
+        }
         let data: Data
         do {
             data = try Data(contentsOf: url, options: .mappedIfSafe)
         } catch {
             throw PGSParserError.fileReadFailed(error.localizedDescription)
         }
-        return try parse(data: data)
+        return try parse(data: data, isCancelled: isCancelled)
     }
 
-    public func parse(data: Data) throws -> [PGSFrame] {
+    public func parse(data: Data, isCancelled: (@Sendable () -> Bool)? = nil) throws -> [PGSFrame] {
+        if isCancelled?() == true {
+            throw CancellationError()
+        }
         guard data.count >= 13 else {
             throw PGSParserError.invalidFormat("文件长度不足 13 字节")
         }
@@ -109,8 +115,14 @@ public final class PGSParser: Sendable {
         var results: [PGSFrame] = []
         var frameCounter = 1
         var sawPGMagic = false
+        var loopIterations = 0
 
         while offset + 13 <= bytes.count {
+            loopIterations &+= 1
+            if loopIterations & 63 == 0, isCancelled?() == true {
+                throw CancellationError()
+            }
+
             // 寻找 PG 魔数 0x50 0x47
             if bytes[offset] != 0x50 || bytes[offset + 1] != 0x47 {
                 offset += 1
@@ -214,6 +226,9 @@ public final class PGSParser: Sendable {
                 palettes[paletteId] = palette
 
             case 0x15: // ODS - Object Definition Segment
+                if isCancelled?() == true {
+                    throw CancellationError()
+                }
                 guard segSize >= 4 else { continue }
                 let objId = readUInt16BE(bytes, payloadStart)
                 let seqFlag = bytes[payloadStart + 3]
@@ -244,6 +259,9 @@ public final class PGSParser: Sendable {
                 }
 
             case 0x80: // END - End of Display Set
+                if isCancelled?() == true {
+                    throw CancellationError()
+                }
                 guard let pcs = currentPCS else { continue }
                 currentPCS = nil
 

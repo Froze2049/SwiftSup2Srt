@@ -738,7 +738,7 @@ public struct EditorWorkspaceView: View {
                         return
                     }
                     appState.documents[currentDocIdx].items[targetIdx].startTime = parsed
-                    appState.markActiveDocumentEdited()
+                    appState.documents[currentDocIdx].hasUnsavedChanges = true
                 }
             }
 
@@ -757,7 +757,7 @@ public struct EditorWorkspaceView: View {
                     }
                     let currentStart = appState.documents[currentDocIdx].items[targetIdx].startTime
                     appState.documents[currentDocIdx].items[targetIdx].endTime = max(currentStart + 0.04, parsed)
-                    appState.markActiveDocumentEdited()
+                    appState.documents[currentDocIdx].hasUnsavedChanges = true
                 }
             }
         }
@@ -1200,6 +1200,11 @@ private final class TimestampDraftModel: ObservableObject {
     var isEditing: Bool = false
 }
 
+private struct TimestampSyncState: Equatable {
+    let itemId: UUID
+    let formattedValue: String
+}
+
 private struct TimestampEditField: View {
     let placeholder: String
     let itemId: UUID
@@ -1231,20 +1236,19 @@ private struct TimestampEditField: View {
             model.draft = formattedValue
             model.isEditing = false
         }
-        .onChange(of: itemId) { newId in
-            if model.isEditing, let prevId = model.loadedItemId, prevId != newId {
-                commitDraft(for: prevId, baseline: model.loadedFormattedValue)
-                model.isEditing = false
-            }
-            model.loadedItemId = newId
-            model.loadedFormattedValue = formattedValue
-            model.draft = formattedValue
-        }
-        .onChange(of: formattedValue) { newValue in
-            if model.loadedItemId == itemId {
-                model.loadedFormattedValue = newValue
+        .onChange(of: TimestampSyncState(itemId: itemId, formattedValue: formattedValue)) { next in
+            if model.loadedItemId != next.itemId {
+                if model.isEditing, let prevId = model.loadedItemId {
+                    commitDraft(for: prevId, baseline: model.loadedFormattedValue)
+                    model.isEditing = false
+                }
+                model.loadedItemId = next.itemId
+                model.loadedFormattedValue = next.formattedValue
+                model.draft = next.formattedValue
+            } else if model.loadedFormattedValue != next.formattedValue {
+                model.loadedFormattedValue = next.formattedValue
                 if !model.isEditing {
-                    model.draft = newValue
+                    model.draft = next.formattedValue
                 }
             }
         }

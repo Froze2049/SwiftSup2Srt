@@ -67,7 +67,7 @@ public struct Sup2SrtApp: App {
         .windowToolbarStyle(UnifiedWindowToolbarStyle(showsTitle: false))
         .commands {
             CommandGroup(replacing: .newItem) {
-                Button("导入 SUP 文件...") {
+                Button("导入 SUP 文件…") {
                     appState.openFilePicker()
                 }
                 .keyboardShortcut("o", modifiers: [.command])
@@ -126,13 +126,13 @@ public struct Sup2SrtApp: App {
 
                 Divider()
 
-                Button("导出当前 SRT...") {
+                Button("导出当前 SRT…") {
                     appState.exportCurrentDocument()
                 }
                 .keyboardShortcut("s", modifiers: [.command])
                 .disabled(appState.screen != .editor || (appState.activeDocument?.items.isEmpty ?? true))
 
-                Button("批量导出全部 SRT...") {
+                Button("批量导出全部 SRT…") {
                     appState.exportAllDocuments()
                 }
                 .keyboardShortcut("e", modifiers: [.command, .shift])

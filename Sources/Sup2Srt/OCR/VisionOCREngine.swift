@@ -78,29 +78,95 @@ public final class VisionOCREngine: Sendable {
         }
     }
 
+    private struct FramePixelSignal {
+        let hasTransparentBackground: Bool
+        let visibleCount: Int
+        let brightInkCount: Int
+        let darkOpaqueInkCount: Int
+        let maxAlpha: UInt8
+        let maxLuma: Double
+        let minLuma: Double
+        let isHollowBorderLike: Bool
+    }
+
     public init() {}
 
     /// 从 PNG 数据执行 OCR（用于二次识别与常规流程）
-    public func recognize(pngData: Data, language: OCRLanguage) -> OCRResult {
+    public func recognize(
+        pngData: Data,
+        language: OCRLanguage,
+        frameDuration: TimeInterval? = nil
+    ) -> OCRResult {
         guard let source = CGImageSourceCreateWithData(pngData as CFData, nil),
               let cgImage = CGImageSourceCreateImageAtIndex(source, 0, nil) else {
             return OCRResult(text: "", confidence: 0)
         }
-        return recognize(cgImage: cgImage, language: language)
+        return recognize(cgImage: cgImage, language: language, frameDuration: frameDuration)
     }
 
     /// 从原始 PGS CGImage 执行 OCR
-    public func recognize(cgImage: CGImage, language: OCRLanguage) -> OCRResult {
-        // 通道 1：深色背景合成 + 留白 + 自动缩放（最适合带描边/彩色的蓝光 PGS 字幕）
-        guard let darkPrepared = prepareImageForOCR(cgImage, invertedWhiteBackground: false) else {
+    public func recognize(
+        cgImage: CGImage,
+        language: OCRLanguage,
+        frameDuration: TimeInterval? = nil
+    ) -> OCRResult {
+        // 第 1 层：原始像素信号分析与明显空白短路（0ms，不调用 Vision）
+        guard let signal = analyzeFrameSignal(cgImage) else {
             return OCRResult(text: "", confidence: 0)
+        }
+
+        if signal.hasTransparentBackground {
+            if signal.visibleCount < 24 || signal.maxAlpha < 24 {
+                return OCRResult(text: "", confidence: 0)
+            }
+        } else if signal.maxLuma - signal.minLuma < 8.0 {
+            return OCRResult(text: "", confidence: 0)
+        }
+
+        // 通道 1：深色背景合成 + 留白 + 自动缩放（最适合带描边/彩色的蓝光 PGS 字幕）
+        guard let darkPrepared = prepareImageForOCR(cgImage, invertedWhiteBackground: false, signal: signal) else {
+            return OCRResult(text: "", confidence: 0)
+        }
+
+        var cachedLightPrepared: CGImage?
+        var didPrepareLight = false
+        func lightPreparedImage() -> CGImage? {
+            if !didPrepareLight {
+                didPrepareLight = true
+                cachedLightPrepared = prepareImageForOCR(cgImage, invertedWhiteBackground: true, signal: signal)
+            }
+            return cachedLightPrepared
+        }
+
+        // 第 2 层：疑似空框 / 弱信号 / 超短动画帧的快速文本存在性门控
+        let needsFastGate: Bool
+        if signal.hasTransparentBackground {
+            let isLowSignal = signal.maxAlpha < 95
+                || (signal.brightInkCount < 24 && signal.darkOpaqueInkCount < 24)
+                || (signal.maxLuma < 65 && signal.darkOpaqueInkCount < 48)
+            let isShortLowInkAnimation = (frameDuration.map { $0 <= 0.085 } ?? false)
+                && signal.brightInkCount < 140
+            needsFastGate = signal.isHollowBorderLike || isLowSignal || isShortLowInkAnimation
+        } else {
+            needsFastGate = false
+        }
+
+        if needsFastGate {
+            let isDarkOpaqueOnly = signal.darkOpaqueInkCount >= 24 && signal.brightInkCount < 24
+            let probeTarget = isDarkOpaqueOnly ? (lightPreparedImage() ?? darkPrepared) : darkPrepared
+            if !hasTextCandidateFastProbe(on: probeTarget, language: language) {
+                return OCRResult(text: "", confidence: 0)
+            }
         }
 
         let primary = runPipeline(on: darkPrepared, language: language, darkBackground: true)
 
         // 如果主通道识别为空或置信度极低（例如极暗字色/特殊浅色描边），启用通道 2（白底高对比度）兜底
         if primary.text.isEmpty || primary.confidence < 0.42 {
-            if let lightPrepared = prepareImageForOCR(cgImage, invertedWhiteBackground: true) {
+            let skipFallbackForShortHollowBorder = (frameDuration.map { $0 <= 0.085 } ?? false)
+                && signal.isHollowBorderLike
+                && primary.text.isEmpty
+            if !skipFallbackForShortHollowBorder, let lightPrepared = lightPreparedImage() {
                 let fallback = runPipeline(on: lightPrepared, language: language, darkBackground: false)
                 if !fallback.text.isEmpty && (primary.text.isEmpty || fallback.confidence > primary.confidence + 0.08) {
                     return fallback
@@ -109,6 +175,141 @@ public final class VisionOCREngine: Sendable {
         }
 
         return primary
+    }
+
+    // MARK: - Pixel Signal Analysis & Fast Text Gate
+
+    /// 单次扫描原始 premultiplied RGBA 像素，统计背景透明度、墨迹分布与空心边框特征
+    private func analyzeFrameSignal(_ image: CGImage) -> FramePixelSignal? {
+        let w = image.width
+        let h = image.height
+        guard w > 0, h > 0, let rgba = extractPremultipliedRGBA(from: image) else {
+            return nil
+        }
+
+        let totalPixels = w * h
+        let trackRuns = w >= 160
+        let innerStart = w / 12
+        let innerEnd = w - w / 12
+        let maxShortRun = w / 3
+
+        var transparentCount = 0
+        var visibleCount = 0
+        var brightInkCount = 0
+        var darkOpaqueInkCount = 0
+        var maxAlpha: UInt8 = 0
+        var maxLuma: Double = 0
+        var minLuma: Double = 255
+        var strokeRichRows = 0
+
+        for y in 0..<h {
+            let rowBase = y * w
+            var inRun = false
+            var runStart = 0
+            var innerShortRuns = 0
+            var anyShortRuns = 0
+
+            for x in 0..<w {
+                let off = (rowBase + x) * 4
+                let r = Double(rgba[off])
+                let g = Double(rgba[off + 1])
+                let b = Double(rgba[off + 2])
+                let a = rgba[off + 3]
+                let luma = 0.299 * r + 0.587 * g + 0.114 * b
+
+                if a < 20 { transparentCount += 1 }
+                if a >= 28 {
+                    visibleCount += 1
+                    if luma > 85 {
+                        brightInkCount += 1
+                    }
+                }
+                if a >= 128 && luma <= 85 {
+                    darkOpaqueInkCount += 1
+                }
+                if a > maxAlpha { maxAlpha = a }
+                if luma > maxLuma { maxLuma = luma }
+                if luma < minLuma { minLuma = luma }
+
+                if trackRuns {
+                    if a >= 28 {
+                        if !inRun {
+                            inRun = true
+                            runStart = x
+                        }
+                    } else if inRun {
+                        let runLen = x - runStart
+                        if runLen >= 1 && runLen <= maxShortRun {
+                            anyShortRuns += 1
+                            if runStart >= innerStart && x <= innerEnd {
+                                innerShortRuns += 1
+                            }
+                        }
+                        inRun = false
+                    }
+                }
+            }
+
+            if trackRuns {
+                if inRun {
+                    let runLen = w - runStart
+                    if runLen >= 1 && runLen <= maxShortRun {
+                        anyShortRuns += 1
+                        if runStart >= innerStart && w <= innerEnd {
+                            innerShortRuns += 1
+                        }
+                    }
+                }
+                if innerShortRuns >= 2 || anyShortRuns >= 3 {
+                    strokeRichRows += 1
+                }
+            }
+        }
+
+        let hasTransparentBackground = transparentCount * 10 > totalPixels
+        let isHollowBorderLike = hasTransparentBackground && trackRuns && strokeRichRows < 3
+        return FramePixelSignal(
+            hasTransparentBackground: hasTransparentBackground,
+            visibleCount: visibleCount,
+            brightInkCount: brightInkCount,
+            darkOpaqueInkCount: darkOpaqueInkCount,
+            maxAlpha: maxAlpha,
+            maxLuma: maxLuma,
+            minLuma: minLuma,
+            isHollowBorderLike: isHollowBorderLike
+        )
+    }
+
+    /// 轻量级文本存在性快检探针：先跑 .fast（无语言纠错），为空时补跑 VNDetectTextRectanglesRequest
+    private func hasTextCandidateFastProbe(on image: CGImage, language: OCRLanguage) -> Bool {
+        let fastRequest = VNRecognizeTextRequest()
+        fastRequest.recognitionLevel = .fast
+        fastRequest.usesLanguageCorrection = false
+        fastRequest.minimumTextHeight = 0.015
+        fastRequest.recognitionLanguages = resolveRecognitionLanguages(
+            for: fastRequest,
+            preferred: language.visionLanguages
+        )
+
+        let fastSucceeded = performRequestWithCPUFallback(fastRequest, on: image)
+        if fastSucceeded {
+            let hasFastText = (fastRequest.results ?? []).contains { obs in
+                guard let candidate = obs.topCandidates(1).first else { return false }
+                return !candidate.string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            }
+            if hasFastText {
+                return true
+            }
+        }
+
+        let rectRequest = VNDetectTextRectanglesRequest()
+        let rectSucceeded = performRequestWithCPUFallback(rectRequest, on: image)
+        if rectSucceeded {
+            return !(rectRequest.results ?? []).isEmpty
+        }
+
+        // 若两个探针均因执行异常失败而非返回空结果，放行给完整流程兜底
+        return !fastSucceeded
     }
 
     // MARK: - Core Bilingual OCR Pipeline
@@ -194,17 +395,10 @@ public final class VisionOCREngine: Sendable {
         return false
     }
 
-    private func performVisionOCR(
-        on image: CGImage,
-        languages: [String],
-        allowAutoDetect: Bool,
-        darkBackground: Bool
-    ) -> [TextBox] {
-        let request = VNRecognizeTextRequest()
-        request.recognitionLevel = .accurate
-        request.usesLanguageCorrection = true
-        request.minimumTextHeight = 0.015
-
+    private func resolveRecognitionLanguages(
+        for request: VNRecognizeTextRequest,
+        preferred languages: [String]
+    ) -> [String] {
         let supportedLanguages: [String]?
         if #available(macOS 12.0, *) {
             supportedLanguages = try? request.supportedRecognitionLanguages()
@@ -217,40 +411,60 @@ public final class VisionOCREngine: Sendable {
         if let supported = supportedLanguages, !supported.isEmpty {
             let supportedSet = Set(supported)
             let filtered = languages.filter { supportedSet.contains($0) }
-            request.recognitionLanguages = filtered.isEmpty ? ["en-US"] : filtered
-        } else {
-            request.recognitionLanguages = languages
+            return filtered.isEmpty ? ["en-US"] : filtered
         }
+        return languages
+    }
 
-        if #available(macOS 13.0, *) {
-            request.automaticallyDetectsLanguage = allowAutoDetect
-        }
-
+    private func performRequestWithCPUFallback(_ request: VNImageBasedRequest, on image: CGImage) -> Bool {
         let handler = VNImageRequestHandler(cgImage: image, options: [:])
         do {
             try handler.perform([request])
+            return true
         } catch {
             if #available(macOS 14.0, *) {
                 if let current = request.computeDevice(for: .main), case .cpu = current {
-                    return []
+                    return false
                 }
                 guard let cpu = MLComputeDevice.allComputeDevices.first(where: {
                     if case .cpu = $0 { return true }
                     return false
                 }) else {
-                    return []
+                    return false
                 }
                 request.setComputeDevice(cpu, for: .main)
             } else {
-                guard !request.usesCPUOnly else { return [] }
+                guard !request.usesCPUOnly else { return false }
                 request.usesCPUOnly = true
             }
             let cpuHandler = VNImageRequestHandler(cgImage: image, options: [:])
             do {
                 try cpuHandler.perform([request])
+                return true
             } catch {
-                return []
+                return false
             }
+        }
+    }
+
+    private func performVisionOCR(
+        on image: CGImage,
+        languages: [String],
+        allowAutoDetect: Bool,
+        darkBackground: Bool
+    ) -> [TextBox] {
+        let request = VNRecognizeTextRequest()
+        request.recognitionLevel = .accurate
+        request.usesLanguageCorrection = true
+        request.minimumTextHeight = 0.015
+        request.recognitionLanguages = resolveRecognitionLanguages(for: request, preferred: languages)
+
+        if #available(macOS 13.0, *) {
+            request.automaticallyDetectsLanguage = allowAutoDetect
+        }
+
+        guard performRequestWithCPUFallback(request, on: image) else {
+            return []
         }
 
         guard let observations = request.results else { return [] }
@@ -633,10 +847,20 @@ public final class VisionOCREngine: Sendable {
 
     // MARK: - Image Preprocessing
 
-    private func prepareImageForOCR(_ image: CGImage, invertedWhiteBackground: Bool) -> CGImage? {
+    private func prepareImageForOCR(
+        _ image: CGImage,
+        invertedWhiteBackground: Bool,
+        signal: FramePixelSignal
+    ) -> CGImage? {
         let srcW = image.width
         let srcH = image.height
         guard srcW > 0, srcH > 0 else { return nil }
+
+        // 通道 2 有效性守卫：透明底且既无亮字也无深色实字（如极暗半透明空框）时直接跳过，避免把纯白纸送进 .accurate
+        if invertedWhiteBackground && signal.hasTransparentBackground
+            && signal.brightInkCount < 24 && signal.darkOpaqueInkCount < 24 {
+            return nil
+        }
 
         // 小字号字幕自动 2x 放大，大幅提升英文细体和小号中文的识别率
         let scale: CGFloat = srcH < 130 ? 2.0 : 1.0
@@ -677,8 +901,11 @@ public final class VisionOCREngine: Sendable {
             return composited
         }
 
-        // 白底通道：把透明合成后的灰度做反相处理，确保亮色字幕在白底上呈深色高对比
-        return makeHighContrastDarkOnWhite(from: image, scale: scale, pad: pad) ?? composited
+        // 白底通道：有足够亮色前景时做反相黑字处理；否则保留白底原图合成（保护真正的深色不透明字幕）
+        if signal.brightInkCount >= 24 {
+            return makeHighContrastDarkOnWhite(from: image, scale: scale, pad: pad) ?? composited
+        }
+        return composited
     }
 
     /// 将原始透明 PGS 图形根据像素亮度与透明度转换为高对比度「白底黑字」图像

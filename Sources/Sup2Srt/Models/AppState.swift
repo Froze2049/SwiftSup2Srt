@@ -35,8 +35,18 @@ public final class AppState: ObservableObject {
 
     private var batchTask: Task<Void, Never>?
     private var reOCRTask: Task<Void, Never>?
+    private var batchRunGeneration: UInt64 = 0
+    private var reOCRRunGeneration: UInt64 = 0
     private let parser = PGSParser()
     private let ocrEngine = VisionOCREngine()
+
+    private func isCurrentBatchRun(_ generation: UInt64) -> Bool {
+        !Task.isCancelled && batchRunGeneration == generation
+    }
+
+    private func isCurrentReOCRRun(_ generation: UInt64) -> Bool {
+        !Task.isCancelled && reOCRRunGeneration == generation
+    }
 
     public init() {}
 
@@ -186,6 +196,10 @@ public final class AppState: ObservableObject {
     public func startBatchConversion(urls: [URL]) {
         batchTask?.cancel()
         reOCRTask?.cancel()
+        batchRunGeneration &+= 1
+        reOCRRunGeneration &+= 1
+        let runGeneration = batchRunGeneration
+
         isReOCRing = false
         reOCRProgressText = ""
         documents = urls.map { SubtitleDocument(sourceURL: $0, status: .waiting) }
@@ -205,26 +219,31 @@ public final class AppState: ObservableObject {
         batchTask = Task { [weak self] in
             guard let self else { return }
             let startClock = Date()
-            var parsedBuckets: [(docIndex: Int, frames: [PGSFrame])] = []
+            var parsedBuckets: [(docId: UUID, frames: [PGSFrame])] = []
             var totalFrames = 0
 
             // 阶段 1：先在后台线程解析所有 SUP 文件以获得准确总帧数与剩余时间估算
-            for (idx, doc) in initialDocs.enumerated() {
-                if Task.isCancelled { return }
+            for doc in initialDocs {
+                guard self.isCurrentBatchRun(runGeneration) else { return }
                 let parseResult: Result<[PGSFrame], Error> = await Task.detached(priority: .userInitiated) {
                     Result { try parser.parse(url: doc.sourceURL) }
                 }.value
 
+                guard self.isCurrentBatchRun(runGeneration) else { return }
+
                 switch parseResult {
                 case .success(let frames):
-                    parsedBuckets.append((idx, frames))
+                    parsedBuckets.append((docId: doc.id, frames: frames))
                     totalFrames += frames.count
                 case .failure(let error):
-                    self.documents[idx].status = .failed
-                    self.documents[idx].errorMessage = error.localizedDescription
+                    if let docIdx = self.documents.firstIndex(where: { $0.id == doc.id }) {
+                        self.documents[docIdx].status = .failed
+                        self.documents[docIdx].errorMessage = error.localizedDescription
+                    }
                 }
             }
 
+            guard self.isCurrentBatchRun(runGeneration) else { return }
             self.totalFramesCount = totalFrames
             if totalFrames == 0 {
                 self.errorAlertMessage = self.documents.compactMap(\.errorMessage).first ?? "未能从所选文件中解析出任何有效字幕帧。"
@@ -237,12 +256,10 @@ public final class AppState: ObservableObject {
             var completedSoFar = 0
 
             for bucket in parsedBuckets {
-                if Task.isCancelled {
-                    self.documents[bucket.docIndex].status = .cancelled
-                    continue
-                }
+                guard self.isCurrentBatchRun(runGeneration) else { return }
+                guard let docIdx = self.documents.firstIndex(where: { $0.id == bucket.docId }) else { return }
 
-                self.documents[bucket.docIndex].status = .processing
+                self.documents[docIdx].status = .processing
                 let frames = bucket.frames
                 var recognizedItems = [SubtitleItem?](repeating: nil, count: frames.count)
                 var exactPNGCache: [UInt64: [(pngData: Data, result: OCRResult)]] = [:]
@@ -278,7 +295,7 @@ public final class AppState: ObservableObject {
                     @MainActor
                     func fillSlots(into group: inout TaskGroup<(Int, SubtitleItem, OCRResult)>) {
                         while inFlight < maxConcurrency && nextIndex < frames.count {
-                            if Task.isCancelled {
+                            guard self.isCurrentBatchRun(runGeneration) else {
                                 wasCancelled = true
                                 group.cancelAll()
                                 return
@@ -339,7 +356,7 @@ public final class AppState: ObservableObject {
 
                     for await (pos, item, ocr) in group {
                         inFlight -= 1
-                        if Task.isCancelled {
+                        guard self.isCurrentBatchRun(runGeneration) else {
                             wasCancelled = true
                             group.cancelAll()
                             break
@@ -365,15 +382,14 @@ public final class AppState: ObservableObject {
                     }
                 }
 
-                if wasCancelled || Task.isCancelled {
-                    self.documents[bucket.docIndex].status = .cancelled
-                    return
-                }
+                guard !wasCancelled, self.isCurrentBatchRun(runGeneration) else { return }
+                guard let finalDocIdx = self.documents.firstIndex(where: { $0.id == bucket.docId }) else { return }
 
-                self.documents[bucket.docIndex].items = recognizedItems.compactMap { $0 }
-                self.documents[bucket.docIndex].status = .completed
+                self.documents[finalDocIdx].items = recognizedItems.compactMap { $0 }
+                self.documents[finalDocIdx].status = .completed
             }
 
+            guard self.isCurrentBatchRun(runGeneration) else { return }
             if let firstValid = self.documents.first(where: { !$0.items.isEmpty }) {
                 self.activeDocumentId = firstValid.id
                 self.selectedItemId = firstValid.items.first?.id
@@ -394,12 +410,15 @@ public final class AppState: ObservableObject {
     }
 
     public func cancelBatchConversion() {
+        batchRunGeneration &+= 1
         batchTask?.cancel()
         batchTask = nil
         screen = .home
     }
 
     public func returnToHome() {
+        batchRunGeneration &+= 1
+        reOCRRunGeneration &+= 1
         batchTask?.cancel()
         reOCRTask?.cancel()
         isReOCRing = false
@@ -455,6 +474,8 @@ public final class AppState: ObservableObject {
     private func runReOCR(docId: UUID, targets: [(itemId: UUID, pngData: Data)], language: OCRLanguage) {
         guard let docIdx = documents.firstIndex(where: { $0.id == docId }) else { return }
         reOCRTask?.cancel()
+        reOCRRunGeneration &+= 1
+        let runGeneration = reOCRRunGeneration
         pushUndoSnapshot(docIdx: docIdx)
         isReOCRing = true
         reOCRProgressText = "正在使用「\(language.displayName)」二次识别 0/\(targets.count)…"
@@ -464,13 +485,13 @@ public final class AppState: ObservableObject {
             guard let self else { return }
             var done = 0
             for target in targets {
-                if Task.isCancelled { break }
+                guard self.isCurrentReOCRRun(runGeneration) else { return }
                 let pngData = target.pngData
                 let result = await Task.detached(priority: .userInitiated) {
                     engine.recognize(pngData: pngData, language: language)
                 }.value
 
-                if Task.isCancelled { break }
+                guard self.isCurrentReOCRRun(runGeneration) else { return }
                 if let currentDocIdx = self.documents.firstIndex(where: { $0.id == docId }),
                    let currentItemIdx = self.documents[currentDocIdx].items.firstIndex(where: { $0.id == target.itemId }) {
                     self.documents[currentDocIdx].items[currentItemIdx].text = result.text
@@ -481,11 +502,10 @@ public final class AppState: ObservableObject {
                 done += 1
                 self.reOCRProgressText = "正在使用「\(language.displayName)」二次识别 \(done)/\(targets.count)…"
             }
-            if !Task.isCancelled {
-                self.isReOCRing = false
-                self.reOCRProgressText = ""
-                self.showBanner("已完成 \(done) 条字幕的「\(language.displayName)」二次识别")
-            }
+            guard self.isCurrentReOCRRun(runGeneration) else { return }
+            self.isReOCRing = false
+            self.reOCRProgressText = ""
+            self.showBanner("已完成 \(done) 条字幕的「\(language.displayName)」二次识别")
         }
     }
 

@@ -194,7 +194,7 @@ public final class AppState: ObservableObject {
         processedFramesCount = 0
         totalFramesCount = 0
         estimatedRemainingSeconds = nil
-        currentStatusText = "正在解析 SUP 字幕帧..."
+        currentStatusText = "正在解析 SUP 字幕帧…"
         screen = .processing
 
         let language = selectedLanguage
@@ -377,7 +377,7 @@ public final class AppState: ObservableObject {
         reOCRTask?.cancel()
         pushUndoSnapshot(docIdx: docIdx)
         isReOCRing = true
-        reOCRProgressText = "正在使用「\(language.displayName)」二次识别 0/\(targets.count)..."
+        reOCRProgressText = "正在使用「\(language.displayName)」二次识别 0/\(targets.count)…"
         let engine = self.ocrEngine
 
         reOCRTask = Task { [weak self] in
@@ -399,7 +399,7 @@ public final class AppState: ObservableObject {
                     self.documents[currentDocIdx].hasUnsavedChanges = true
                 }
                 done += 1
-                self.reOCRProgressText = "正在使用「\(language.displayName)」二次识别 \(done)/\(targets.count)..."
+                self.reOCRProgressText = "正在使用「\(language.displayName)」二次识别 \(done)/\(targets.count)…"
             }
             if !Task.isCancelled {
                 self.isReOCRing = false

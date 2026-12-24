@@ -63,11 +63,7 @@ generate_icns_from_svg() {
   tmp_dir="$(mktemp -d)"
   local base_png="$tmp_dir/icon_1024.png"
 
-  if command -v rsvg-convert >/dev/null 2>&1; then
-    rsvg-convert -w 1024 -h 1024 "$svg_path" -o "$base_png" || true
-  fi
-
-  if [[ ! -s "$base_png" ]] && command -v swift >/dev/null 2>&1; then
+  if command -v swift >/dev/null 2>&1; then
     local renderer_swift="$tmp_dir/render_svg.swift"
     cat > "$renderer_swift" << 'SWIFT'
 import AppKit
@@ -203,6 +199,10 @@ SWIFT
     swift "$renderer_swift" "$svg_path" "$base_png" || true
   fi
 
+  if [[ ! -s "$base_png" ]] && command -v rsvg-convert >/dev/null 2>&1; then
+    rsvg-convert -w 1024 -h 1024 "$svg_path" -o "$base_png" || true
+  fi
+
   if [[ ! -s "$base_png" ]]; then
     rm -rf "$tmp_dir"
     return 1
@@ -210,6 +210,11 @@ SWIFT
 
   # Normalize to exact 1024x1024 (Retina takeSnapshot may output 2048x2048) while preserving alpha
   sips -z 1024 1024 "$base_png" --out "$base_png" >/dev/null
+
+  # Explicitly normalize to standard sRGB color profile if available
+  if [[ -f "/System/Library/ColorSync/Profiles/sRGB Profile.icc" ]]; then
+    sips --matchTo "/System/Library/ColorSync/Profiles/sRGB Profile.icc" "$base_png" --out "$base_png" >/dev/null
+  fi
 
   # Validate rendered icon dimensions and alpha channel (transparent corners, opaque center)
   local validator_swift="$tmp_dir/validate_icon.swift"

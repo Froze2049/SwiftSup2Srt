@@ -6,6 +6,7 @@ public struct EditorWorkspaceView: View {
     @ObservedObject var appState: AppState
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.colorScheme) private var colorScheme
+    @State private var searchFocusRequestID = 0
 
     public var body: some View {
         applyEditorToolbar(to: workspaceBody)
@@ -60,6 +61,15 @@ public struct EditorWorkspaceView: View {
                 .zIndex(20)
             }
         }
+        .background(
+            Button("") {
+                searchFocusRequestID += 1
+            }
+            .keyboardShortcut("f", modifiers: [.command])
+            .opacity(0)
+            .frame(width: 0, height: 0)
+            .accessibilityHidden(true)
+        )
         .animation(.spring(response: 0.3, dampingFraction: 0.82), value: appState.isReOCRing)
         .animation(.spring(response: 0.3, dampingFraction: 0.82), value: appState.bannerMessage)
     }
@@ -94,7 +104,7 @@ public struct EditorWorkspaceView: View {
                 ToolbarSpacer(.fixed, placement: .primaryAction)
 
                 ToolbarItem(placement: .primaryAction) {
-                    exportToolbarMenu
+                    modernExportToolbarMenu
                 }
             }
         } else {
@@ -105,28 +115,55 @@ public struct EditorWorkspaceView: View {
         #endif
     }
 
-    @ViewBuilder
-    private func applyLegacyToolbar<Content: View>(to content: Content) -> some View {
-        content.toolbar {
-            ToolbarItem(placement: .navigation) {
-                returnHomeButton
-            }
+    private func applyLegacyToolbar<Content: View>(to content: Content) -> AnyView {
+        if #available(macOS 12.0, *) {
+            return AnyView(
+                content.toolbar {
+                    ToolbarItem(placement: .navigation) {
+                        returnHomeButton
+                    }
 
-            ToolbarItem(placement: .principal) {
-                documentSwitcherOrSummary
-            }
+                    ToolbarItem(placement: .principal) {
+                        documentSwitcherOrSummary
+                    }
 
-            ToolbarItem(placement: .primaryAction) {
-                reOCRToolbarMenu
-            }
+                    ToolbarItem(placement: .primaryAction) {
+                        reOCRToolbarMenu
+                    }
 
-            ToolbarItem(placement: .primaryAction) {
-                toolboxToolbarMenu
-            }
+                    ToolbarItem(placement: .primaryAction) {
+                        toolboxToolbarMenu
+                    }
 
-            ToolbarItem(placement: .primaryAction) {
-                exportToolbarMenu
-            }
+                    ToolbarItem(placement: .primaryAction) {
+                        modernExportToolbarMenu
+                    }
+                }
+            )
+        } else {
+            return AnyView(
+                content.toolbar {
+                    ToolbarItem(placement: .navigation) {
+                        returnHomeButton
+                    }
+
+                    ToolbarItem(placement: .principal) {
+                        documentSwitcherOrSummary
+                    }
+
+                    ToolbarItem(placement: .primaryAction) {
+                        reOCRToolbarMenu
+                    }
+
+                    ToolbarItem(placement: .primaryAction) {
+                        toolboxToolbarMenu
+                    }
+
+                    ToolbarItem(placement: .primaryAction) {
+                        legacyExportToolbarMenu
+                    }
+                }
+            )
         }
     }
 
@@ -269,39 +306,43 @@ public struct EditorWorkspaceView: View {
         .help("Srt 字幕工具箱")
     }
 
-    private var exportToolbarMenu: AnyView {
+    @available(macOS 12.0, *)
+    private var modernExportToolbarMenu: some View {
         let canExportCurrent = appState.activeDocument.map { $0.status != .failed && !$0.items.isEmpty } ?? false
         let canBatchExport = appState.documents.count > 1 && appState.documents.contains { !$0.items.isEmpty }
 
-        if #available(macOS 12.0, *) {
-            return AnyView(
-                Menu {
-                    exportMenuContent(canExportCurrent: canExportCurrent, canBatchExport: canBatchExport)
-                } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: "square.and.arrow.up")
-                        Text("导出")
-                    }
-                } primaryAction: {
-                    if canExportCurrent {
-                        appState.exportCurrentDocument()
-                    }
-                }
-                .help("导出当前 SRT（下拉可切换编码或批量导出）")
-            )
-        } else {
-            return AnyView(
-                Menu {
-                    exportMenuContent(canExportCurrent: canExportCurrent, canBatchExport: canBatchExport)
-                } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: "square.and.arrow.up")
-                        Text("导出")
-                    }
-                }
-                .help("导出当前 SRT（下拉可切换编码或批量导出）")
-            )
+        return Menu {
+            exportMenuContent(canExportCurrent: canExportCurrent, canBatchExport: canBatchExport)
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: "square.and.arrow.up")
+                Text("导出")
+            }
+        } primaryAction: {
+            if canExportCurrent {
+                appState.exportCurrentDocument()
+            } else if canBatchExport {
+                appState.exportAllDocuments()
+            }
         }
+        .disabled(!canExportCurrent && !canBatchExport)
+        .help("导出当前 SRT（下拉可切换编码或批量导出）")
+    }
+
+    private var legacyExportToolbarMenu: some View {
+        let canExportCurrent = appState.activeDocument.map { $0.status != .failed && !$0.items.isEmpty } ?? false
+        let canBatchExport = appState.documents.count > 1 && appState.documents.contains { !$0.items.isEmpty }
+
+        return Menu {
+            exportMenuContent(canExportCurrent: canExportCurrent, canBatchExport: canBatchExport)
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: "square.and.arrow.up")
+                Text("导出")
+            }
+        }
+        .disabled(!canExportCurrent && !canBatchExport)
+        .help("导出当前 SRT（下拉可切换编码或批量导出）")
     }
 
     @ViewBuilder
@@ -421,8 +462,8 @@ public struct EditorWorkspaceView: View {
 
         return VStack(spacing: 0) {
             VStack(spacing: 8) {
-                // 焦点感知搜索框（支持 Esc 清空）
-                SubtitleSearchField(text: $appState.searchText)
+                // 焦点感知搜索框（支持 ⌘F 聚焦与 Esc 清空/退焦）
+                SubtitleSearchField(text: $appState.searchText, focusRequestID: searchFocusRequestID)
 
                 // 原生分段筛选器
                 Picker("筛选", selection: $appState.filterMode) {
@@ -494,14 +535,12 @@ public struct EditorWorkspaceView: View {
                 VisualEffectMaterialView(material: .sidebar, blendingMode: .behindWindow)
             }
         } else {
-            EmptyView()
+            Color(NSColor.windowBackgroundColor)
         }
     }
 
     private func subtitleRow(item: SubtitleItem) -> some View {
-        let isSelected = (item.id == appState.selectedItemId)
-
-        return HStack(alignment: .top, spacing: 8) {
+        HStack(alignment: .top, spacing: 8) {
             Toggle("", isOn: Binding(
                 get: { item.isChecked },
                 set: { newValue in
@@ -530,16 +569,14 @@ public struct EditorWorkspaceView: View {
                     Spacer(minLength: 4)
 
                     if item.isLowConfidence {
-                        Image(systemName: "exclamationmark.circle.fill")
-                            .font(.system(size: 11))
-                            .foregroundColor(isSelected ? .white.opacity(0.92) : .orange)
+                        LowConfidenceBadgeIcon()
                             .help("识别置信度偏低或为空，建议核对")
                     }
                 }
 
                 Text(item.text.isEmpty ? "（未识别到文字）" : item.text)
                     .font(.system(size: 12.5))
-                    .foregroundColor(item.text.isEmpty ? (isSelected ? .white.opacity(0.75) : .secondary) : .primary)
+                    .foregroundColor(item.text.isEmpty ? .secondary : .primary)
                     .lineLimit(3)
             }
         }
@@ -620,7 +657,7 @@ public struct EditorWorkspaceView: View {
 
                     Divider()
 
-                    inspectorTimeSection(docIdx: docIdx, item: item)
+                    inspectorTimeSection(docId: appState.documents[docIdx].id, item: item)
 
                     Divider()
 
@@ -681,7 +718,7 @@ public struct EditorWorkspaceView: View {
         .frame(height: 36)
     }
 
-    private func inspectorTimeSection(docIdx: Int, item: SubtitleItem) -> some View {
+    private func inspectorTimeSection(docId: UUID, item: SubtitleItem) -> some View {
         HStack(spacing: 10) {
             VStack(alignment: .leading, spacing: 4) {
                 Text("开始时间")
@@ -692,11 +729,12 @@ public struct EditorWorkspaceView: View {
                     itemId: item.id,
                     formattedValue: item.startTimeString
                 ) { targetId, parsed in
-                    if docIdx < appState.documents.count,
-                       let targetIdx = appState.documents[docIdx].items.firstIndex(where: { $0.id == targetId }) {
-                        appState.documents[docIdx].items[targetIdx].startTime = parsed
-                        appState.markActiveDocumentEdited()
+                    guard let currentDocIdx = appState.documents.firstIndex(where: { $0.id == docId }),
+                          let targetIdx = appState.documents[currentDocIdx].items.firstIndex(where: { $0.id == targetId }) else {
+                        return
                     }
+                    appState.documents[currentDocIdx].items[targetIdx].startTime = parsed
+                    appState.markActiveDocumentEdited()
                 }
             }
 
@@ -709,12 +747,13 @@ public struct EditorWorkspaceView: View {
                     itemId: item.id,
                     formattedValue: item.endTimeString
                 ) { targetId, parsed in
-                    if docIdx < appState.documents.count,
-                       let targetIdx = appState.documents[docIdx].items.firstIndex(where: { $0.id == targetId }) {
-                        let currentStart = appState.documents[docIdx].items[targetIdx].startTime
-                        appState.documents[docIdx].items[targetIdx].endTime = max(currentStart + 0.04, parsed)
-                        appState.markActiveDocumentEdited()
+                    guard let currentDocIdx = appState.documents.firstIndex(where: { $0.id == docId }),
+                          let targetIdx = appState.documents[currentDocIdx].items.firstIndex(where: { $0.id == targetId }) else {
+                        return
                     }
+                    let currentStart = appState.documents[currentDocIdx].items[targetIdx].startTime
+                    appState.documents[currentDocIdx].items[targetIdx].endTime = max(currentStart + 0.04, parsed)
+                    appState.markActiveDocumentEdited()
                 }
             }
         }
@@ -763,28 +802,15 @@ public struct EditorWorkspaceView: View {
                 .disabled(appState.isReOCRing)
             }
 
-            hideScrollBackground(
-                TextEditor(text: Binding(
-                    get: { appState.documents[docIdx].items[itemIdx].text },
-                    set: { newText in
-                        if appState.documents[docIdx].items[itemIdx].text != newText {
-                            appState.documents[docIdx].items[itemIdx].text = newText
-                            appState.markActiveDocumentEdited()
-                        }
+            SubtitleTextEditorWell(text: Binding(
+                get: { appState.documents[docIdx].items[itemIdx].text },
+                set: { newText in
+                    if appState.documents[docIdx].items[itemIdx].text != newText {
+                        appState.documents[docIdx].items[itemIdx].text = newText
+                        appState.markActiveDocumentEdited()
                     }
-                ))
-                .font(.system(size: 14))
-                .frame(minHeight: 120, maxHeight: .infinity)
-            )
-            .padding(6)
-            .background(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(AppSurfaceColors.editorWellBackground(for: colorScheme))
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .strokeBorder(AppSurfaceColors.cardBorder, lineWidth: 1)
-            )
+                }
+            ))
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
@@ -851,29 +877,33 @@ public struct EditorWorkspaceView: View {
         .background(Color(NSColor.windowBackgroundColor))
     }
 
-    @ViewBuilder
-    private var destructiveDeleteButton: some View {
+    private var destructiveDeleteButton: AnyView {
         if #available(macOS 12.0, *) {
-            Button(role: .destructive) {
-                appState.deleteSelectedItem()
-            } label: {
-                Image(systemName: "trash")
-            }
-            .compatBorderedButton()
-            .controlSize(.small)
-            .disabled(appState.isReOCRing)
-            .help("删除当前字幕条")
+            return AnyView(
+                Button(role: .destructive) {
+                    appState.deleteSelectedItem()
+                } label: {
+                    Image(systemName: "trash")
+                        .foregroundColor(appState.isReOCRing ? .secondary : .red)
+                }
+                .compatBorderedButton()
+                .controlSize(.small)
+                .disabled(appState.isReOCRing)
+                .help("删除当前字幕条")
+            )
         } else {
-            Button {
-                appState.deleteSelectedItem()
-            } label: {
-                Image(systemName: "trash")
-                    .foregroundColor(appState.isReOCRing ? .secondary : .red)
-            }
-            .compatBorderedButton()
-            .controlSize(.small)
-            .disabled(appState.isReOCRing)
-            .help("删除当前字幕条")
+            return AnyView(
+                Button {
+                    appState.deleteSelectedItem()
+                } label: {
+                    Image(systemName: "trash")
+                        .foregroundColor(appState.isReOCRing ? .secondary : .red)
+                }
+                .compatBorderedButton()
+                .controlSize(.small)
+                .disabled(appState.isReOCRing)
+                .help("删除当前字幕条")
+            )
         }
     }
 
@@ -960,9 +990,34 @@ public struct EditorWorkspaceView: View {
     }
 }
 
-/// 左栏焦点感知搜索框：圆角 8pt、凹陷井底色、焦点描边高亮与 Esc 清空
+/// 低置信度/空字幕提示徽章：macOS 12+ 使用白感叹号 + 橙实心圆调色板渲染，兼顾焦点/失焦/暗黑高对比度
+private struct LowConfidenceBadgeIcon: View {
+    var body: some View {
+        makeBody()
+    }
+
+    private func makeBody() -> AnyView {
+        if #available(macOS 12.0, *) {
+            return AnyView(
+                Image(systemName: "exclamationmark.circle.fill")
+                    .font(.system(size: 11))
+                    .symbolRenderingMode(.palette)
+                    .foregroundStyle(Color.white, Color.orange)
+            )
+        } else {
+            return AnyView(
+                Image(systemName: "exclamationmark.circle.fill")
+                    .font(.system(size: 11))
+                    .foregroundColor(.orange)
+            )
+        }
+    }
+}
+
+/// 左栏焦点感知搜索框：圆角 8pt、侧栏半透明井底色、焦点描边高亮、⌘F 聚焦与 Esc 清空/退焦
 private struct SubtitleSearchField: View {
     @Binding var text: String
+    let focusRequestID: Int
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
@@ -971,7 +1026,7 @@ private struct SubtitleSearchField: View {
 
     private func makeBody() -> AnyView {
         if #available(macOS 12.0, *) {
-            return AnyView(FocusedSubtitleSearchField(text: $text))
+            return AnyView(FocusedSubtitleSearchField(text: $text, focusRequestID: focusRequestID))
         } else {
             return AnyView(
                 HStack(spacing: 6) {
@@ -1002,7 +1057,7 @@ private struct SubtitleSearchField: View {
                 .padding(.vertical, 5)
                 .background(
                     RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .fill(AppSurfaceColors.editorWellBackground(for: colorScheme))
+                        .fill(AppSurfaceColors.sidebarSearchBackground(for: colorScheme))
                 )
                 .overlay(
                     RoundedRectangle(cornerRadius: 8, style: .continuous)
@@ -1016,6 +1071,7 @@ private struct SubtitleSearchField: View {
 @available(macOS 12.0, *)
 private struct FocusedSubtitleSearchField: View {
     @Binding var text: String
+    let focusRequestID: Int
     @FocusState private var isFocused: Bool
     @Environment(\.colorScheme) private var colorScheme
 
@@ -1028,9 +1084,14 @@ private struct FocusedSubtitleSearchField: View {
                 .textFieldStyle(PlainTextFieldStyle())
                 .font(.system(size: 12.5))
                 .focused($isFocused)
+                .onChange(of: focusRequestID) { _ in
+                    isFocused = true
+                }
                 .onExitCommand {
                     if !text.isEmpty {
                         text = ""
+                    } else {
+                        isFocused = false
                     }
                 }
             if !text.isEmpty {
@@ -1049,7 +1110,7 @@ private struct FocusedSubtitleSearchField: View {
         .padding(.vertical, 5)
         .background(
             RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .fill(AppSurfaceColors.editorWellBackground(for: colorScheme))
+                .fill(AppSurfaceColors.sidebarSearchBackground(for: colorScheme))
         )
         .overlay(
             RoundedRectangle(cornerRadius: 8, style: .continuous)
@@ -1058,6 +1119,72 @@ private struct FocusedSubtitleSearchField: View {
                     lineWidth: 1
                 )
         )
+    }
+}
+
+/// 右栏焦点感知文本编辑井：与左栏搜索框对称的圆角 8pt、凹陷井底色与焦点描边高亮
+private struct SubtitleTextEditorWell: View {
+    @Binding var text: String
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        makeBody()
+    }
+
+    private func makeBody() -> AnyView {
+        if #available(macOS 12.0, *) {
+            return AnyView(FocusedSubtitleTextEditorWell(text: $text))
+        } else {
+            return AnyView(
+                TextEditor(text: $text)
+                    .font(.system(size: 14))
+                    .frame(minHeight: 120, maxHeight: .infinity)
+                    .padding(6)
+                    .background(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .fill(AppSurfaceColors.editorWellBackground(for: colorScheme))
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .strokeBorder(AppSurfaceColors.cardBorder, lineWidth: 1)
+                    )
+            )
+        }
+    }
+}
+
+@available(macOS 12.0, *)
+private struct FocusedSubtitleTextEditorWell: View {
+    @Binding var text: String
+    @FocusState private var isFocused: Bool
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        editorContent
+            .padding(6)
+            .background(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(AppSurfaceColors.editorWellBackground(for: colorScheme))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .strokeBorder(
+                        isFocused ? Color.accentColor.opacity(0.75) : AppSurfaceColors.cardBorder,
+                        lineWidth: 1
+                    )
+            )
+    }
+
+    private var editorContent: AnyView {
+        let editor = TextEditor(text: $text)
+            .font(.system(size: 14))
+            .focused($isFocused)
+            .frame(minHeight: 120, maxHeight: .infinity)
+        if #available(macOS 13.0, *) {
+            return AnyView(editor.scrollContentBackground(.hidden))
+        } else {
+            return AnyView(editor)
+        }
     }
 }
 

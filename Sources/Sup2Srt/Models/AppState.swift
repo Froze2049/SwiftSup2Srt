@@ -236,34 +236,6 @@ public final class AppState: ObservableObject {
             let maxConcurrency = 4
             var completedSoFar = 0
 
-            func updateProgress() {
-                self.processedFramesCount = completedSoFar
-                let elapsed = Date().timeIntervalSince(startClock)
-                if completedSoFar >= totalFrames {
-                    self.estimatedRemainingSeconds = 0
-                } else if completedSoFar > 0 && elapsed >= 0.25 {
-                    let rate = elapsed / Double(completedSoFar)
-                    self.estimatedRemainingSeconds = rate * Double(totalFrames - completedSoFar)
-                }
-            }
-
-            func makeSubtitleItem(frame: PGSFrame, ocr: OCRResult) -> SubtitleItem {
-                SubtitleItem(
-                    index: frame.index,
-                    startTime: frame.startTime,
-                    endTime: frame.endTime,
-                    text: ocr.text,
-                    confidence: ocr.confidence,
-                    isChecked: false,
-                    languageUsed: language,
-                    pngData: frame.pngData,
-                    imageWidth: frame.width,
-                    imageHeight: frame.height,
-                    bitmapHash: frame.bitmapHash,
-                    isPaletteUpdate: frame.isPaletteUpdate
-                )
-            }
-
             for bucket in parsedBuckets {
                 if Task.isCancelled {
                     self.documents[bucket.docIndex].status = .cancelled
@@ -303,6 +275,7 @@ public final class AppState: ObservableObject {
                 }
 
                 await withTaskGroup(of: (Int, SubtitleItem, OCRResult).self) { group in
+                    @MainActor
                     func fillSlots(into group: inout TaskGroup<(Int, SubtitleItem, OCRResult)>) {
                         while inFlight < maxConcurrency && nextIndex < frames.count {
                             if Task.isCancelled {
@@ -316,9 +289,22 @@ public final class AppState: ObservableObject {
                             nextIndex += 1
 
                             if let cached = cachedOCRResult(for: frame, at: pos) {
-                                recognizedItems[pos] = makeSubtitleItem(frame: frame, ocr: cached)
+                                recognizedItems[pos] = SubtitleItem(
+                                    index: frame.index,
+                                    startTime: frame.startTime,
+                                    endTime: frame.endTime,
+                                    text: cached.text,
+                                    confidence: cached.confidence,
+                                    isChecked: false,
+                                    languageUsed: language,
+                                    pngData: frame.pngData,
+                                    imageWidth: frame.width,
+                                    imageHeight: frame.height,
+                                    bitmapHash: frame.bitmapHash,
+                                    isPaletteUpdate: frame.isPaletteUpdate
+                                )
                                 completedSoFar += 1
-                                updateProgress()
+                                self.updateBatchProgress(completed: completedSoFar, total: totalFrames, startClock: startClock)
                                 continue
                             }
 
@@ -370,7 +356,7 @@ public final class AppState: ObservableObject {
                         }
 
                         completedSoFar += 1
-                        updateProgress()
+                        self.updateBatchProgress(completed: completedSoFar, total: totalFrames, startClock: startClock)
 
                         fillSlots(into: &group)
                         if wasCancelled {
@@ -393,6 +379,17 @@ public final class AppState: ObservableObject {
                 self.selectedItemId = firstValid.items.first?.id
             }
             self.screen = .editor
+        }
+    }
+
+    private func updateBatchProgress(completed: Int, total: Int, startClock: Date) {
+        processedFramesCount = completed
+        let elapsed = Date().timeIntervalSince(startClock)
+        if completed >= total {
+            estimatedRemainingSeconds = 0
+        } else if completed > 0 && elapsed >= 0.25 {
+            let rate = elapsed / Double(completed)
+            estimatedRemainingSeconds = rate * Double(total - completed)
         }
     }
 

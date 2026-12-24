@@ -2,6 +2,23 @@ import Foundation
 import SwiftUI
 import AppKit
 
+private final class AtomicCancellationFlag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var cancelled = false
+
+    func cancel() {
+        lock.lock()
+        cancelled = true
+        lock.unlock()
+    }
+
+    var isCancelled: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return cancelled
+    }
+}
+
 @MainActor
 public final class AppState: ObservableObject {
     @Published public var screen: AppScreen = .home
@@ -225,9 +242,18 @@ public final class AppState: ObservableObject {
             // 阶段 1：先在后台线程解析所有 SUP 文件以获得准确总帧数与剩余时间估算
             for doc in initialDocs {
                 guard self.isCurrentBatchRun(runGeneration) else { return }
-                let parseResult: Result<[PGSFrame], Error> = await Task.detached(priority: .userInitiated) {
-                    Result { try parser.parse(url: doc.sourceURL) }
-                }.value
+                let parseCancelFlag = AtomicCancellationFlag()
+                let parseTask = Task.detached(priority: .userInitiated) {
+                    Result {
+                        try parser.parse(url: doc.sourceURL, isCancelled: { parseCancelFlag.isCancelled })
+                    }
+                }
+                let parseResult: Result<[PGSFrame], Error> = await withTaskCancellationHandler {
+                    await parseTask.value
+                } onCancel: {
+                    parseCancelFlag.cancel()
+                    parseTask.cancel()
+                }
 
                 guard self.isCurrentBatchRun(runGeneration) else { return }
 
@@ -236,6 +262,7 @@ public final class AppState: ObservableObject {
                     parsedBuckets.append((docId: doc.id, frames: frames))
                     totalFrames += frames.count
                 case .failure(let error):
+                    if error is CancellationError { return }
                     if let docIdx = self.documents.firstIndex(where: { $0.id == doc.id }) {
                         self.documents[docIdx].status = .failed
                         self.documents[docIdx].errorMessage = error.localizedDescription
@@ -487,9 +514,14 @@ public final class AppState: ObservableObject {
             for target in targets {
                 guard self.isCurrentReOCRRun(runGeneration) else { return }
                 let pngData = target.pngData
-                let result = await Task.detached(priority: .userInitiated) {
+                let ocrTask = Task.detached(priority: .userInitiated) {
                     engine.recognize(pngData: pngData, language: language)
-                }.value
+                }
+                let result = await withTaskCancellationHandler {
+                    await ocrTask.value
+                } onCancel: {
+                    ocrTask.cancel()
+                }
 
                 guard self.isCurrentReOCRRun(runGeneration) else { return }
                 if let currentDocIdx = self.documents.firstIndex(where: { $0.id == docId }),

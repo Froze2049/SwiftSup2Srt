@@ -548,6 +548,57 @@ final class Sup2SrtTests: XCTestCase {
         XCTAssertGreaterThan(appState.documents[0].items.count, 0)
     }
 
+    func testPGSParserAbortsImmediatelyWhenCancelled() {
+        final class CancelProbe: @unchecked Sendable {
+            private let lock = NSLock()
+            private var callCount = 0
+            private let cancelAfter: Int
+
+            init(cancelAfter: Int) {
+                self.cancelAfter = cancelAfter
+            }
+
+            func check() -> Bool {
+                lock.lock()
+                defer { lock.unlock() }
+                callCount += 1
+                return callCount > cancelAfter
+            }
+
+            var calls: Int {
+                lock.lock()
+                defer { lock.unlock() }
+                return callCount
+            }
+        }
+
+        let (width, height, indices) = renderTestBilingualIndices(
+            topLine: "你好世界",
+            bottomLine: "Hello World"
+        )
+        var multiFrameSUP = Data()
+        let frameCount = 10
+        for i in 0..<frameCount {
+            let startPTS = UInt32(90000 + i * 270000)
+            let endPTS = startPTS + 180000
+            multiFrameSUP.append(buildSyntheticPGS(
+                width: width,
+                height: height,
+                indices: indices,
+                startPTS: startPTS,
+                endPTS: endPTS
+            ))
+        }
+
+        let probe = CancelProbe(cancelAfter: 2)
+        let parser = PGSParser()
+        XCTAssertThrowsError(try parser.parse(data: multiFrameSUP, isCancelled: { probe.check() })) { error in
+            XCTAssertTrue(error is CancellationError, "期望抛出 CancellationError，实际为：\(error)")
+        }
+        // 前 2 次返回 false，第 3 次返回 true 后应立即中止，绝不会扫描完整 10 帧
+        XCTAssertEqual(probe.calls, 3)
+    }
+
     // MARK: - Synthetic PGS Helpers
 
     private func makeRGBAImage(rgba: [UInt8], width: Int, height: Int) -> CGImage? {

@@ -72,10 +72,6 @@ public struct HomeView: View {
         .background(
             shape
                 .fill(AppSurfaceColors.dropZoneBackground(for: colorScheme, targeted: appState.isDropTargeted))
-                .overlay(
-                    shape
-                        .fill(Color.accentColor.opacity(appState.isDropTargeted ? 0.06 : 0))
-                )
         )
         .overlay(
             shape

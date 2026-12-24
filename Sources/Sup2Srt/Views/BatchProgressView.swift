@@ -104,7 +104,8 @@ public struct BatchProgressView: View {
     // MARK: - Queue Card
 
     private var queueCard: some View {
-        let listHeight: CGFloat = min(340, max(48, CGFloat(max(1, appState.documents.count)) * 42 + 8))
+        let rowCount = max(1, appState.documents.count)
+        let listHeight: CGFloat = min(340, CGFloat(rowCount) * 42 + CGFloat(rowCount - 1) + 8)
 
         return VStack(spacing: 0) {
             HStack(spacing: 12) {
@@ -155,7 +156,7 @@ public struct BatchProgressView: View {
                 }
                 .padding(.vertical, 4)
             }
-            .frame(minHeight: 48, idealHeight: listHeight, maxHeight: 340)
+            .frame(height: listHeight)
         }
         .liquidConcentricCard(cornerRadius: 16)
     }
